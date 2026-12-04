@@ -62,6 +62,7 @@ interface DocumentCardProps {
   onMoveProject?: (doc: Document, projectName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
   onCancelProcessing?: (doc: Document) => void;
+  onCorrectDocument?: (doc: Document) => void;
   availableTags?: string[];
   darkMode?: boolean;
   onRename?: (doc: Document, newName: string) => Promise<void>;
@@ -136,6 +137,7 @@ export function DocumentCard({
   onRename,
   onReprocess,
   onCancelProcessing,
+  onCorrectDocument,
   availableTags = [],
   darkMode,
 }: DocumentCardProps) {
@@ -205,6 +207,9 @@ export function DocumentCard({
               {onDelete && <DropdownMenuItem onClick={() => onDelete(document)}>Delete</DropdownMenuItem>}
               {onEditWorkflow && <DropdownMenuItem onClick={() => onEditWorkflow(document)}>Edit Workflow</DropdownMenuItem>}
               {onEditTags && <DropdownMenuItem onClick={() => onEditTags(document)}>Edit Tags</DropdownMenuItem>}
+              {onCorrectDocument && document.currentVersionId && normalizeWorkflowStatus(document.workflow).toLowerCase() !== "processing" && (
+                <DropdownMenuItem onClick={() => onCorrectDocument(document)}>Correct Data</DropdownMenuItem>
+              )}
               {onMoveProject && (
                 <DropdownMenuItem onClick={() => setMoveProjectOpen(true)}>
                   Move Project

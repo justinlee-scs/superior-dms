@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, Check, CheckCircle2, ChevronLeft, ChevronRight, Copy, Pencil, Sparkles, XCircle } from "lucide-react";
 
 // Adjust to your real API client (lib/api.ts / lib/dms.ts)
 import { apiFetch } from "@/lib/api";
+import { previewCorrectionDocument } from "@/lib/dms";
+import * as pdfjsLib from "pdfjs-dist/build/pdf.mjs";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { formatDisplayTerm } from "@/lib/tag-display";
 import { Calendar } from "@/app/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 type FieldStatus = "pending" | "accepted" | "corrected" | "rejected";
 
@@ -76,8 +81,16 @@ const FIELD_ORDER = [
   "pst_number",
 ];
 
-const FIELD_GROUPS: { label: string; fields: string[] }[] = [
-  { label: "Invoice Fields", fields: FIELD_ORDER },
+const PRIMARY_FIELD_ORDER = [
+  "document_type",
+  "bill_to",
+  "vendor",
+  "account_number",
+  "invoice_number",
+  "document_date",
+  "due_date",
+  "gst_number",
+  "grand_total",
 ];
 
 function orderedRows<T extends { field_name: string }>(items: T[]): T[] {
@@ -195,7 +208,10 @@ export default function CorrectionReview({
   const [storedDocumentData, setStoredDocumentData] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [rightTab, setRightTab] = useState<"json" | "summary" | "database">("json");
+  const [rightTab, setRightTab] = useState<"json" | "summary" | "database" | "preview">("json");
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -251,6 +267,31 @@ export default function CorrectionReview({
       cancelled = true;
     };
   }, [documentVersionId]);
+
+  useEffect(() => {
+    if (rightTab !== "preview") return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setPreviewUrl(null);
+    setPreviewError(null);
+    setPreviewLoading(true);
+    previewCorrectionDocument(documentVersionId)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPreviewUrl(objectUrl);
+      })
+      .catch((previewFailure) => {
+        if (!cancelled) setPreviewError(previewFailure instanceof Error ? previewFailure.message : "Could not load preview");
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [documentVersionId, rightTab]);
 
   const resolvedCount = rows.filter((r) => r.status !== "pending").length;
   const correctedCount = rows.filter((r) => r.status === "corrected").length;
@@ -346,14 +387,8 @@ export default function CorrectionReview({
     }
   }
 
-  const rowsByGroup = FIELD_GROUPS.map((group) => ({
-    ...group,
-    rows: rows.filter((r) => group.fields.includes(r.field_name)),
-  })).filter((g) => g.rows.length > 0);
-
-  const ungrouped = rows.filter(
-    (r) => !FIELD_GROUPS.some((g) => g.fields.includes(r.field_name))
-  );
+  const primaryRows = orderedRows(rows.filter((row) => PRIMARY_FIELD_ORDER.includes(row.field_name)));
+  const otherRows = orderedRows(rows.filter((row) => !PRIMARY_FIELD_ORDER.includes(row.field_name)));
 
   if (loading) {
     return <div className="p-8 text-sm text-slate-400">Loading document…</div>;
@@ -421,53 +456,72 @@ export default function CorrectionReview({
       <div className="flex flex-1 overflow-hidden">
         {/* Fields column */}
         <div className="flex-1 overflow-y-auto px-6 py-4">
-          {rowsByGroup.map((group) => (
-                <FieldGroup
-              key={group.label}
-              label={group.label}
-              rows={group.rows}
-                  documentTypes={documentTypes}
-              onAccept={acceptField}
-              onEdit={editField}
-            />
-          ))}
-          {ungrouped.length > 0 && (
-            <FieldGroup label="Other" rows={ungrouped} documentTypes={documentTypes} onAccept={acceptField} onEdit={editField} />
+          <div className="space-y-2">
+            {primaryRows.map((row) => <FieldCard key={row.field_name} row={row} documentTypes={documentTypes} onAccept={acceptField} onEdit={editField} />)}
+          </div>
+          {otherRows.length > 0 && (
+            <div className="mt-6 space-y-2">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Other Fields</div>
+              {otherRows.map((row) => <FieldCard key={row.field_name} row={row} documentTypes={documentTypes} onAccept={acceptField} onEdit={editField} />)}
+            </div>
           )}
         </div>
 
         {/* JSON / Summary panel */}
-        <div className="w-96 border-l border-slate-800 px-4 py-4">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex gap-1 rounded bg-slate-900 p-0.5 text-xs">
+        <div className="w-96 min-w-0 overflow-y-auto border-l border-slate-800 px-4 py-4">
+          <div className="mb-3 flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center justify-between gap-0.5 overflow-x-auto rounded bg-slate-900 p-0.5 text-xs">
               <button
                 onClick={() => setRightTab("json")}
-                className={`rounded px-2 py-1 ${rightTab === "json" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
+                className={`shrink-0 rounded px-1.5 py-1 ${rightTab === "json" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
               >
                 {"</>"} JSON
               </button>
               <button
                 onClick={() => setRightTab("database")}
-                className={`rounded px-2 py-1 ${rightTab === "database" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
+                className={`shrink-0 rounded px-1.5 py-1 ${rightTab === "database" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
               >
                 Stored
               </button>
               <button
                 onClick={() => setRightTab("summary")}
-                className={`rounded px-2 py-1 ${rightTab === "summary" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
+                className={`shrink-0 rounded px-1.5 py-1 ${rightTab === "summary" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
               >
                 Summary
               </button>
+              <button
+                onClick={() => setRightTab("preview")}
+                aria-pressed={rightTab === "preview"}
+                className={`shrink-0 rounded px-1.5 py-1 ${rightTab === "preview" ? "bg-slate-700 text-slate-100" : "text-slate-400"}`}
+              >
+                Preview
+              </button>
             </div>
-            <button
+            {rightTab !== "preview" && <button
               onClick={() => navigator.clipboard.writeText(JSON.stringify(rightTab === "database" ? storedDocumentData : jsonPreview, null, 2))}
-              className="flex items-center gap-1 text-xs text-slate-500 hover:text-slate-300"
+              aria-label="Copy displayed data"
+              title="Copy displayed data"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-800 hover:text-slate-300"
             >
-              <Copy className="h-3.5 w-3.5" /> Copy
-            </button>
+              <Copy className="h-3.5 w-3.5" />
+            </button>}
           </div>
 
-          {rightTab === "database" ? (
+          {rightTab === "preview" ? (
+            <div className="flex min-h-[65vh] items-center justify-center overflow-hidden rounded border border-slate-800 bg-slate-950">
+              {previewLoading ? (
+                <span className="text-xs text-slate-400">Loading document preview…</span>
+              ) : previewError ? (
+                <span role="alert" className="px-4 text-center text-xs text-red-300">{previewError}</span>
+              ) : previewUrl ? (
+                filename.toLowerCase().endsWith(".pdf")
+                  ? <InlinePdfPreview url={previewUrl} filename={filename} />
+                  : <iframe title={`Preview of ${filename}`} src={previewUrl} className="h-[65vh] w-full bg-white" />
+              ) : (
+                <span className="text-xs text-slate-400">Preview unavailable.</span>
+              )}
+            </div>
+          ) : rightTab === "database" ? (
             <pre className="whitespace-pre-wrap break-words font-mono text-xs text-slate-300">
               {JSON.stringify(storedDocumentData, null, 2)}
             </pre>
@@ -510,35 +564,60 @@ export default function CorrectionReview({
   );
 }
 
-function FieldGroup({
-  label,
-  rows,
-  documentTypes,
-  onAccept,
-  onEdit,
-}: {
-  label: string;
-  rows: FieldRow[];
-  documentTypes: string[];
-  onAccept: (fieldName: string) => void;
-  onEdit: (fieldName: string, value: string) => void;
-}) {
-  const resolved = rows.filter((r) => r.status !== "pending").length;
-  return (
-    <div className="mb-6">
-      <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-slate-500">
-        <span>{label}</span>
-        <span>
-          {resolved}/{rows.length}
-        </span>
-      </div>
-      <div className="space-y-2">
-        {rows.map((row) => (
-              <FieldCard key={row.field_name} row={row} documentTypes={documentTypes} onAccept={onAccept} onEdit={onEdit} />
-        ))}
-      </div>
-    </div>
-  );
+function InlinePdfPreview({ url, filename }: { url: string; filename: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const renderTasks: { cancel: () => void }[] = [];
+    const loadingTask = pdfjsLib.getDocument(url);
+    setError(null);
+
+    loadingTask.promise.then(async (pdf) => {
+      const container = containerRef.current;
+      if (!container || cancelled) return;
+      container.replaceChildren();
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+        if (cancelled) return;
+        const page = await pdf.getPage(pageNumber);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = Math.min(1.5, Math.max(0.35, (container.clientWidth - 16) / baseViewport.width));
+        const viewport = page.getViewport({ scale });
+        const pixelRatio = window.devicePixelRatio || 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(viewport.width * pixelRatio);
+        canvas.height = Math.floor(viewport.height * pixelRatio);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.maxWidth = "100%";
+        canvas.style.height = "auto";
+        canvas.className = "mb-3 bg-white shadow";
+        container.appendChild(canvas);
+        const context = canvas.getContext("2d");
+        if (!context) continue;
+        const renderTask = page.render({
+          canvas,
+          canvasContext: context,
+          viewport: page.getViewport({ scale: scale * pixelRatio }),
+        });
+        renderTasks.push(renderTask);
+        await renderTask.promise;
+      }
+    }).catch((renderError: unknown) => {
+      if (!cancelled) setError(renderError instanceof Error ? renderError.message : "Could not render this PDF");
+    });
+
+    return () => {
+      cancelled = true;
+      renderTasks.forEach((task) => task.cancel());
+      void loadingTask.destroy().catch(() => undefined);
+      containerRef.current?.replaceChildren();
+    };
+  }, [url]);
+
+  return error
+    ? <div role="alert" className="p-4 text-xs text-red-700">{filename}: {error}</div>
+    : <div ref={containerRef} aria-label={`PDF preview of ${filename}`} className="h-[65vh] w-full overflow-auto bg-slate-200 p-2" />;
 }
 
 function FieldCard({

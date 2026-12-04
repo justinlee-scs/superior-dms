@@ -195,10 +195,8 @@ def fields_to_tags(fields: dict[str, object]) -> list[str]:
             continue
 
         if prefix in DATE_FIELD_TAG_PREFIXES:
-            parsed = _parse_date(value)
-            if not parsed:
-                continue
-            tag = f"{prefix}:{parsed.isoformat()}"
+            # Dates are structured fields, never labels/tags.
+            continue
         elif prefix in NUMERIC_FIELD_TAG_PREFIXES:
             if not re.search(r"[0-9]", value):
                 continue

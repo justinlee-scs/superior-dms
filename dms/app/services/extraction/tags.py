@@ -45,6 +45,8 @@ RESERVED_TAG_PREFIXES = (
     "vendor:",
     "due_date:",
     "payment_due_date:",
+    "document_date:",
+    "service_date:",
 )
 
 MAX_TAG_LENGTH = 80

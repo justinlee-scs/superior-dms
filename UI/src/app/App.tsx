@@ -84,9 +84,10 @@ import {
   removeDocumentVersionTags,
   replaceDocumentVersionTags,
   setDocumentTypeTag,
-  updateDocumentVersionDueDate,
+  updateDocumentDueDate,
   updateDocumentWorkflow,
   updateDocumentWorkspace,
+  startManualCorrection,
   uploadDocument,
   type TagCatalogItem,
 } from "@/lib/dms";
@@ -203,6 +204,7 @@ function AppInner() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [canReviewCorrections, setCanReviewCorrections] = useState(false);
   const [correctionQueueCount, setCorrectionQueueCount] = useState(0);
+  const [correctionFocusVersionId, setCorrectionFocusVersionId] = useState<string | null>(null);
   const [versionModalDoc, setVersionModalDoc] = useState<Document | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -906,6 +908,17 @@ function AppInner() {
     }
   };
 
+  const handleManualCorrection = async (doc: Document) => {
+    try {
+      const result = await startManualCorrection(doc.id);
+      setCorrectionFocusVersionId(result.document_version_id);
+      setActiveTab("correction");
+      await refreshCorrectionQueueCount();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : `Could not open ${doc.name} for correction`);
+    }
+  };
+
   const handleBulkDownload = async () => {
     const selectedDocs = Array.from(selection.selected.values());
     if (!selectedDocs.length) return;
@@ -1265,11 +1278,7 @@ function AppInner() {
     if (nextTypeId !== (doc.documentTypeTagId ?? null)) {
       await setDocumentTypeTag(doc.id, nextTypeId);
     }
-    await updateDocumentVersionDueDate(
-      doc.id,
-      doc.currentVersionId,
-      payload.dueDate,
-    );
+    await updateDocumentDueDate(doc.id, payload.dueDate);
 
     setDocuments((prev) =>
       prev.map((d) =>
@@ -1628,6 +1637,7 @@ function AppInner() {
                           }
                           onReprocess={handleReprocess}
                           onCancelProcessing={handleCancelProcessing}
+                          onCorrectDocument={canReviewCorrections ? handleManualCorrection : undefined}
                           onOpenVersions={(doc) => setVersionModalDoc(doc)}
                           onToggleWorkspace={handleWorkspaceToggle}
                           availableTags={availableTags}
@@ -1652,6 +1662,7 @@ function AppInner() {
                           }
                           onReprocess={handleReprocess}
                           onCancelProcessing={handleCancelProcessing}
+                          onCorrectDocument={canReviewCorrections ? handleManualCorrection : undefined}
                           onToggleWorkspace={handleWorkspaceToggle}
                           availableTags={availableTags}
                           darkMode={darkMode}
@@ -1674,6 +1685,7 @@ function AppInner() {
                               }
                               onReprocess={handleReprocess}
                               onCancelProcessing={handleCancelProcessing}
+                              onCorrectDocument={canReviewCorrections ? handleManualCorrection : undefined}
                               availableTags={availableTags}
                               onRename={handleRenameDocument}
                             />
@@ -1707,6 +1719,7 @@ function AppInner() {
                         }
                         onReprocess={handleReprocess}
                         onCancelProcessing={handleCancelProcessing}
+                        onCorrectDocument={canReviewCorrections ? handleManualCorrection : undefined}
                         onOpenVersions={(doc) => setVersionModalDoc(doc)}
                         onToggleWorkspace={handleWorkspaceToggle}
                         availableTags={availableTags}
@@ -1738,6 +1751,8 @@ function AppInner() {
                       <TabsContent value="correction" className="mt-2 h-full">
                         <CorrectionQueuePage
                           darkMode={darkMode}
+                          focusVersionId={correctionFocusVersionId}
+                          onFocusHandled={() => setCorrectionFocusVersionId(null)}
                           onDocumentChanged={() => {
                             void refreshDocuments();
                             void refreshTagPool();

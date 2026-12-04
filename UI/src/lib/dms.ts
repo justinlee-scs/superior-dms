@@ -1,5 +1,5 @@
 // File: dms.ts
-import { apiFetch } from "./api";
+import { API_BASE_URL, apiFetch } from "./api";
 
 export function listDocuments(query?: string) {
   const q = query?.trim();
@@ -59,6 +59,30 @@ export function updatePaymentStatus(documentId: string, paid: boolean) {
     method: "PATCH",
     body: JSON.stringify({ paid }),
   });
+}
+
+export async function previewCorrectionDocument(documentVersionId: string): Promise<Blob> {
+  const token = sessionStorage.getItem("access_token");
+  const response = await fetch(`${API_BASE_URL}/correction-queue/${documentVersionId}/preview`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+  if (response.status === 401) {
+    sessionStorage.removeItem("access_token");
+    window.location.reload();
+    throw new Error("Unauthorized");
+  }
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(detail || "Could not load document preview");
+  }
+  return response.blob();
+}
+
+export function startManualCorrection(documentId: string) {
+  return apiFetch<{ document_version_id: string; status: string }>(
+    `/correction-queue/documents/${documentId}/manual`,
+    { method: "POST" },
+  );
 }
 
 export type WorkspaceUpdateResponse = {
@@ -272,13 +296,9 @@ export function removeDocumentVersionTags(
   );
 }
 
-export function updateDocumentVersionDueDate(
-  documentId: string,
-  versionId: string,
-  dueDate: string | null,
-) {
+export function updateDocumentDueDate(documentId: string, dueDate: string | null) {
   return apiFetch<{ due_date: string | null; tags: string[] }>(
-    `/documents/${documentId}/versions/${versionId}/due-date`,
+    `/documents/${documentId}/due-date`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

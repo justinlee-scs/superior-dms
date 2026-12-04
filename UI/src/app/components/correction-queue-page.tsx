@@ -19,9 +19,13 @@ interface QueueItem {
 export default function CorrectionQueuePage({
   darkMode,
   onDocumentChanged,
+  focusVersionId,
+  onFocusHandled,
 }: {
   darkMode: boolean;
   onDocumentChanged?: () => void;
+  focusVersionId?: string | null;
+  onFocusHandled?: () => void;
 }) {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [index, setIndex] = useState(0);
@@ -69,6 +73,15 @@ export default function CorrectionQueuePage({
   useEffect(() => {
     refreshQueue();
   }, []);
+
+  useEffect(() => {
+    if (!focusVersionId || loading) return;
+    const requestedIndex = queue.findIndex((item) => item.document_version_id === focusVersionId);
+    if (requestedIndex >= 0) {
+      setIndex(requestedIndex);
+      onFocusHandled?.();
+    }
+  }, [focusVersionId, loading, onFocusHandled, queue]);
 
   if (loading) {
     return <div className="p-8 text-sm text-gray-500">{undoBanner}Loading correction queue…</div>;

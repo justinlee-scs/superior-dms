@@ -20,6 +20,7 @@ from app.db.session import get_db
 from app.auth.deps import get_current_user
 from app.db.models.user import User
 from app.db.models.documents import Document
+from app.db.models.document_versions import DocumentVersion
 from app.db.models.enums import ProcessingStatus
 
 from app.services.rbac.permission_checker import require_permission
@@ -513,12 +514,17 @@ def update_payment_status(
     document = get_document_by_id(db=db, document_id=document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    if payload.paid and document.paid_at is None:
-        document.paid_at = datetime.now(timezone.utc)
-    elif not payload.paid:
+    labels = set(document.label_tags or [])
+    if payload.paid:
+        labels.add("paid")
+        if document.paid_at is None:
+            document.paid_at = datetime.now(timezone.utc)
+    else:
+        labels.discard("paid")
         document.paid_at = None
+    document.label_tags = sorted(labels)
     db.commit()
-    return {"document_id": document_id, "paid": document.paid_at is not None}
+    return {"document_id": document_id, "paid": "paid" in (document.label_tags or [])}
 
 
 @router.patch("/{document_id}/versions/{version_id}/due-date")
@@ -544,6 +550,37 @@ def update_document_version_due_date(
     version.extraction = extraction
     db.commit()
 
+    return {
+        "due_date": payload.due_date.isoformat() if payload.due_date else None,
+        "tags": document.label_tags or [],
+    }
+
+
+@router.patch("/{document_id}/due-date")
+def update_document_due_date(
+    document_id: UUID,
+    payload: DueDateUpdateRequest,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission(Permissions.DOCUMENT_TAG_EDIT)),
+):
+    """Update due date by document ID, syncing the active version if present."""
+    document = get_document_by_id(db=db, document_id=document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    document.due_date = payload.due_date
+    document_data = dict(document.data or {})
+    document_data["due_date"] = payload.due_date.isoformat() if payload.due_date else None
+    document.data = document_data
+
+    version = (
+        db.get(DocumentVersion, document.current_version_id)
+        if document.current_version_id else None
+    )
+    if version and version.document_id == document.id:
+        extraction = dict(version.extraction or {})
+        extraction["due_date"] = payload.due_date.isoformat() if payload.due_date else None
+        version.extraction = extraction
+    db.commit()
     return {
         "due_date": payload.due_date.isoformat() if payload.due_date else None,
         "tags": document.label_tags or [],

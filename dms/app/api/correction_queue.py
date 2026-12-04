@@ -11,11 +11,14 @@ import logging
 import json
 import os
 import copy
+import io
+import mimetypes
 from datetime import date, datetime, timezone
 from typing import Any, Literal, Optional
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,10 +33,16 @@ from app.db.models.training_feedback_event import TrainingFeedbackEvent
 from app.db.models.user import User
 from app.auth.deps import get_current_user  # adjust if the real dependency lives elsewhere
 from app.services.extraction.field_confidence import compute_field_confidences
+from app.services.extraction.classify import classify_document
 from app.services.training_feedback import capture_feedback_event
 from app.services.extraction.due_dates import parse_date_value
 from app.services.extraction.field_extractor import normalize_extracted_fields
 from app.services.extraction.tags import normalize_tag
+from app.services.extraction.money import normalize_monetary_fields
+from app.services.rbac.permission_checker import require_permission
+from app.services.rbac.policy import Permissions
+from app.db.repositories.documents import load_document_version_bytes
+from app.api.documents import OFFICE_EXTENSIONS, _office_preview_response
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +86,17 @@ def _canonical_document_type(document: Document | None) -> str | None:
         return None
     value = document.document_type or normalize_extracted_fields(document.data).get("document_type")
     return _canonical_type_value(value)
+
+
+def _resolved_document_type(document: Document | None, fields: dict[str, Any], text: str | None) -> str | None:
+    """Return a valid saved/guessed type, resolving generic invoice direction from its parties."""
+    explicit = _canonical_document_type(document) or _canonical_type_value(fields.get("document_type"))
+    if explicit:
+        return explicit
+    guess = classify_document(text or "", extracted_fields=fields)
+    if getattr(guess, "value", guess) in {"incoming_invoice", "outgoing_invoice"}:
+        return str(getattr(guess, "value", guess))
+    return None
 
 
 def _field_confidence_details(
@@ -228,10 +248,11 @@ def get_document_for_review(
         queue_item.status = "in_review"
         db.commit()
 
-    fields = normalize_extracted_fields(dv.extraction)
+    source_fields = dv.extraction or (dv.document.data if dv.document else {})
+    fields = normalize_monetary_fields(normalize_extracted_fields(source_fields))
     # The document row is canonical for type. Always use its value so the
     # correction form and JSON do not disagree with the saved document.
-    canonical_type = _canonical_document_type(dv.document) or _canonical_type_value(fields.get("document_type"))
+    canonical_type = _resolved_document_type(dv.document, fields, dv.extracted_text)
     if canonical_type:
         fields["document_type"] = canonical_type
     elif "document_type" in fields and _canonical_type_value(fields["document_type"]) is None:
@@ -260,11 +281,13 @@ def get_document_for_review(
         for name, value in _ordered_fields(fields).items()
     ]
 
-    stored_data = normalize_extracted_fields(dv.document.data) if dv.document else {}
+    stored_data = normalize_monetary_fields(normalize_extracted_fields(dv.document.data)) if dv.document else {}
     if canonical_type:
         stored_data["document_type"] = canonical_type
     if dv.document and dv.document.due_date:
         stored_data["due_date"] = dv.document.due_date.isoformat()
+    if not canonical_type and str(stored_data.get("document_type") or "").strip().lower() == "invoice":
+        stored_data.pop("document_type", None)
 
     return DocumentDetailOut(
         document_version_id=str(document_version_id),
@@ -279,6 +302,75 @@ def get_document_for_review(
         ],
         document_data=_ordered_fields(stored_data),
     )
+
+
+@router.get("/{document_version_id}/preview")
+def preview_document_for_review(
+    document_version_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Stream a correction-queue document to the inline review preview."""
+    version = db.get(DocumentVersion, document_version_id)
+    if not version:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    queued = db.execute(
+        select(OCRCorrectionQueue.id).where(
+            OCRCorrectionQueue.document_version_id == document_version_id
+        )
+    ).scalar_one_or_none()
+    if not queued:
+        raise HTTPException(status_code=404, detail="Not in correction queue")
+    filename = version.document.filename if version.document else "document"
+    content = load_document_version_bytes(db=db, version_id=version.id)
+    if filename.lower().endswith(tuple(OFFICE_EXTENSIONS)):
+        try:
+            return _office_preview_response(filename, content)
+        except Exception:
+            logger.exception("Office preview failed for correction version %s", version.id)
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/documents/{document_id}/manual")
+def start_manual_correction(
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission(Permissions.DOCUMENT_CORRECTION_REVIEW)),
+    _user: User = Depends(get_current_user),
+):
+    """Make an extracted document available for a user-initiated correction."""
+    document = db.get(Document, document_id)
+    if not document or not document.current_version_id:
+        raise HTTPException(status_code=404, detail="Document or current version not found")
+    version = db.get(DocumentVersion, document.current_version_id)
+    if not version:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    source_fields = version.extraction or document.data
+    if not normalize_extracted_fields(source_fields):
+        raise HTTPException(status_code=409, detail="This document has no extracted fields to correct yet")
+
+    queue_item = db.execute(
+        select(OCRCorrectionQueue).where(
+            OCRCorrectionQueue.document_version_id == version.id
+        )
+    ).scalar_one_or_none()
+    if queue_item is None:
+        queue_item = OCRCorrectionQueue(
+            document_version_id=version.id,
+            status=CorrectionStatus.pending,
+        )
+        db.add(queue_item)
+    elif queue_item.status == CorrectionStatus.confirmed:
+        queue_item.status = CorrectionStatus.pending
+        queue_item.confirmed_at = None
+        queue_item.confirmed_by = None
+    db.commit()
+    return {"document_version_id": str(version.id), "status": queue_item.status.value}
 
 
 @router.post("/{document_version_id}/submit")
@@ -298,8 +390,9 @@ def submit_correction(
     if not queue_item:
         raise HTTPException(404, "Not in correction queue")
 
-    original_fields = normalize_extracted_fields(dv.extraction)
-    canonical_type = _canonical_document_type(dv.document) or _canonical_type_value(original_fields.get("document_type"))
+    source_fields = dv.extraction or (dv.document.data if dv.document else {})
+    original_fields = normalize_monetary_fields(normalize_extracted_fields(source_fields))
+    canonical_type = _resolved_document_type(dv.document, original_fields, dv.extracted_text)
     if canonical_type:
         original_fields["document_type"] = canonical_type
     elif "document_type" in original_fields and _canonical_type_value(original_fields["document_type"]) is None:
@@ -333,21 +426,23 @@ def submit_correction(
     for fr in payload.fields:
         field_name = canonical_field_name(fr.field_name)
         raw_value = original_fields.get(field_name)
+        if fr.action == "rejected":
+            corrected_value = None
+        elif fr.action == "accepted":
+            # Preserve the normalized original value when it is confirmed.
+            corrected_value = raw_value
+        elif field_name == "grand_total":
+            corrected_value = normalize_monetary_fields({field_name: fr.value_corrected})[field_name]
+        else:
+            corrected_value = fr.value_corrected
         db.add(ExtractionFieldCorrection(
             document_version_id=document_version_id,
             field_name=field_name,
             value_raw=_correction_text(raw_value),
-            value_corrected=_correction_text(fr.value_corrected),
+            value_corrected=_correction_text(corrected_value),
             submission_id=submission_id,
         ))
-        if fr.action == "rejected":
-            corrected_fields[field_name] = None
-        elif fr.action == "accepted":
-            # The UI sends a display string for every value. Preserve the
-            # original JSON structure when the user confirms it unchanged.
-            corrected_fields[field_name] = raw_value
-        else:
-            corrected_fields[field_name] = fr.value_corrected
+        corrected_fields[field_name] = corrected_value
 
     document = dv.document
     updates_document = bool(

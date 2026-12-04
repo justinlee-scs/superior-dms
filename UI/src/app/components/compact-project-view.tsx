@@ -55,6 +55,7 @@ interface CompactProjectViewProps {
   onRename?: (doc: Document, newName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
   onCancelProcessing?: (doc: Document) => void;
+  onCorrectDocument?: (doc: Document) => void;
   onOpenVersions?: (doc: Document) => void;
   onToggleWorkspace?: (doc: Document) => void;
   availableTags?: string[];
@@ -142,6 +143,7 @@ export function CompactProjectView({
   onMoveProject,
   onReprocess,
   onCancelProcessing,
+  onCorrectDocument,
   onOpenVersions,
   onToggleWorkspace,
   onRename,
@@ -573,6 +575,9 @@ export function CompactProjectView({
                                             >
                                               Edit Tags
                                             </DropdownMenuItem>
+                                            {onCorrectDocument && doc.currentVersionId && normalizeWorkflowStatus(doc.workflow).toLowerCase() !== "processing" && (
+                                              <DropdownMenuItem onClick={() => onCorrectDocument(doc)}>Correct Data</DropdownMenuItem>
+                                            )}
                                             {onMoveProject && (
                                               <DropdownMenuItem
                                                 onClick={() => setMoveProjectDoc(doc)}

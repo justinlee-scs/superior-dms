@@ -15,6 +15,7 @@ interface GroupedDocumentsProps {
   onMoveProject?: (doc: Document, projectName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
   onCancelProcessing?: (doc: Document) => void;
+  onCorrectDocument?: (doc: Document) => void;
   onToggleWorkspace?: (doc: Document) => void;
   availableTags?: string[];
   darkMode?: boolean;
@@ -47,6 +48,7 @@ export function GroupedDocuments({
   onMoveProject,
   onReprocess,
   onCancelProcessing,
+  onCorrectDocument,
   onToggleWorkspace,
   availableTags = [],
   darkMode,
@@ -216,6 +218,14 @@ export function GroupedDocuments({
                                 >
                                   Tags
                                 </button>
+                                {onCorrectDocument && doc.currentVersionId && doc.workflow.toLowerCase() !== "processing" && (
+                                  <button
+                                    className="text-xs text-gray-600 hover:underline"
+                                    onClick={() => onCorrectDocument(doc)}
+                                  >
+                                    Correct Data
+                                  </button>
+                                )}
                                 {onMoveProject && (
                                   <button
                                     className="text-xs text-gray-600 hover:underline"

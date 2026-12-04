@@ -17,6 +17,8 @@ def list_tag_pool(db: Session, *, query: str | None = None, kind: str = "label")
         q = q.filter(
             ~TagCatalog.name.like("due_date:%"),
             ~TagCatalog.name.like("payment_due_date:%"),
+            ~TagCatalog.name.like("document_date:%"),
+            ~TagCatalog.name.like("service_date:%"),
         )
     if query:
         like = f"%{query.strip().lower()}%"
@@ -35,7 +37,7 @@ def create_tag_pool_entry(db: Session, *, tag: str) -> str:
     normalized = normalize_tag(tag)
     if not normalized:
         raise ValueError("Tag cannot be empty")
-    if normalized.startswith(("due_date:", "payment_due_date:")):
+    if normalized.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:")):
         raise ValueError("Due dates are managed with the document date field, not labels")
 
     existing = db.query(TagCatalog).filter(TagCatalog.name == normalized).one_or_none()
@@ -76,6 +78,8 @@ def list_tag_catalog(db: Session, *, query: str | None = None) -> list[TagCatalo
         | (
             ~TagCatalog.name.like("due_date:%")
             & ~TagCatalog.name.like("payment_due_date:%")
+            & ~TagCatalog.name.like("document_date:%")
+            & ~TagCatalog.name.like("service_date:%")
         )
     )
     if query:

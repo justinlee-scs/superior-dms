@@ -78,7 +78,7 @@ class Document(Base):
         return [
             tag.name for tag in (self.tags or [])
             if tag.kind == "label"
-            and not tag.name.startswith(("due_date:", "payment_due_date:"))
+            and not tag.name.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
         ]
 
     @label_tags.setter
@@ -89,7 +89,7 @@ class Document(Base):
         keep = [
             tag for tag in (self.tags or [])
             if tag.kind != "label"
-            and not tag.name.startswith(("due_date:", "payment_due_date:"))
+            and not tag.name.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
         ]
         for name in sorted(desired):
             row = db.query(TagCatalog).filter_by(name=name).one_or_none() if db else None

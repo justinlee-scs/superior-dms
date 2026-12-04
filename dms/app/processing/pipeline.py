@@ -23,6 +23,7 @@ from app.services.extraction.field_extractor import (
 from app.services.extraction.handwriting import is_handwritten
 from app.services.extraction.icr import run_icr_model
 from app.services.extraction.learned_corrections import apply_learned_corrections
+from app.services.extraction.money import normalize_monetary_fields
 from app.services.extraction.tags import derive_tags, normalize_tag
 from app.services.extraction.ocr_sync import extract_text_with_metadata
 
@@ -258,6 +259,7 @@ def process_document_version(
             )
         if field_values:
             field_values = apply_learned_corrections(db, field_values)
+            field_values = normalize_monetary_fields(field_values)
         # Direction from the company's extracted vendor/bill-to party fields
         # overrides a contradictory KIE document_type value.
         if _is_invoice_classification_result(classification):
@@ -276,6 +278,7 @@ def process_document_version(
             if isinstance(version.extraction_raw, dict):
                 version.extraction_raw = dict(version.extraction_raw)
                 version.extraction_raw["document_type"] = None
+        version.extraction = dict(field_values or {})
         logger.info(
             "Pipeline stage=field_extraction_done version_id=%s has_fields=%s",
             version.id,
@@ -335,8 +338,7 @@ def process_document_version(
         # calendar control; strip legacy/model-generated date labels.
         tags = [
             t for t in tags
-            if not t.startswith("due_date:")
-            and not t.startswith("payment_due_date:")
+            if not t.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
         ]
         logger.info(
             "Pipeline stage=due_date_done version_id=%s due_date=%s",

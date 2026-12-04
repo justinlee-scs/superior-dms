@@ -321,7 +321,11 @@ def list_documents(
         ids_by_doc.setdefault(did, []).append(vid)
     result = []
     for doc, version, uploader in rows:
-        labels = [tag.name for tag in (doc.tags or []) if tag.kind == "label"]
+        labels = [
+            tag.name for tag in (doc.tags or [])
+            if tag.kind == "label"
+            and not tag.name.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
+        ]
         if not _user_passes_security_clearance(current_user, labels):
             continue
         ids_for_doc = ids_by_doc.get(doc.id, [])
@@ -509,7 +513,9 @@ def list_upcoming_due_payments(
         .join(DocumentVersion, Document.current_version_id == DocumentVersion.id)
         .filter(
             Document.due_date.isnot(None),
-            Document.paid_at.is_(None),
+            ~Document.tags.any(
+                (TagCatalog.kind == "label") & (TagCatalog.name == "paid")
+            ),
             Document.due_date >= start_date,
             Document.due_date <= end_date,
         )
@@ -532,6 +538,8 @@ def list_existing_tags(
         TagCatalog.kind == "label",
         ~TagCatalog.name.like("due_date:%"),
         ~TagCatalog.name.like("payment_due_date:%"),
+        ~TagCatalog.name.like("document_date:%"),
+        ~TagCatalog.name.like("service_date:%"),
     ).order_by(TagCatalog.name).all()
     return [row.name for row in rows]
 
@@ -576,7 +584,7 @@ def replace_document_version_tags(db: Session, version: DocumentVersion, tags: l
     document = version.document
     normalized = sorted({
         t for t in (normalize_tag(tag) for tag in tags)
-        if t and not t.startswith(("due_date:", "payment_due_date:"))
+        if t and not t.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
     })
     rows = []
     for name in normalized:
@@ -597,7 +605,7 @@ def add_document_version_tags(db: Session, version: DocumentVersion, tags: list[
     current = set(version.document.label_tags or [])
     current.update(
         t for t in (normalize_tag(tag) for tag in tags)
-        if t and not t.startswith(("due_date:", "payment_due_date:"))
+        if t and not t.startswith(("due_date:", "payment_due_date:", "document_date:", "service_date:"))
     )
     return replace_document_version_tags(db, version, sorted(current))
 
