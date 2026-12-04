@@ -70,11 +70,12 @@ import json
 import logging
 import os
 import time
+import fcntl
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import requests
 from doctr.io import DocumentFile
@@ -169,6 +170,26 @@ OLLAMA_MODEL = os.environ.get(
 OLLAMA_MAX_CHARS = int(os.environ.get("OLLAMA_MAX_CHARS", "60000"))
 OLLAMA_MAX_RETRIES = 2
 
+
+@contextmanager
+def _ollama_request_lock(cancel_check: Callable[[], None] | None = None) -> Iterator[None]:
+    """Serialize Ollama requests across API worker processes on this host."""
+    lock_path = Path(os.environ.get("OLLAMA_REQUEST_LOCK_FILE", "/tmp/dms-ollama-kie.lock"))
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock_file:
+        while True:
+            if cancel_check:
+                cancel_check()
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.5)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
 TARGET_FIELDS = [
     "document_type", "vendor", "invoice_number", "document_date",
     "due_date", "grand_total", "bill_to", "account_number",
@@ -180,7 +201,9 @@ Return ONLY a JSON object with these exact keys (use null if a field is absent):
 {fields}
 
 Rules:
-- "vendor" is the supplier/issuer of the document, never the recipient (SCS / Superior City Services / Superior City Contracting Services is almost always the recipient, not the vendor).
+- "document_type" must use a specific type. For invoices, use "incoming_invoice" or "outgoing_invoice"; never return the generic value "invoice". Use null when direction cannot be determined.
+- "vendor" is the supplier/issuer and "bill_to" is the recipient. Superior City Services may be either party: classify as "incoming_invoice" when it is in "bill_to" and "outgoing_invoice" when it is the "vendor". Do not assume its role from prior documents.
+- OCR may contain small spelling errors in "Superior City Services"; recognize close OCR variants of the full company name when determining invoice direction. Preserve the extracted field text instead of rewriting OCR spellings.
 - Dates in YYYY-MM-DD format where determinable.
 - grand_total as a plain number string, no currency symbol.
 - No commentary, no markdown fences, JSON only.
@@ -266,7 +289,9 @@ def _run_doctr(file_bytes: bytes, filename: str) -> dict[str, Any]:
     # doctr's DocumentFile accepts raw bytes directly - no temp file needed,
     # matching lilt.py's in-memory handling (it never touches disk either).
     if suffix == ".pdf":
-        doc = DocumentFile.from_pdf(file_bytes)
+        # DocTR's PDF reader uses a 72-DPI scale unit. Render at 300 DPI so
+        # high-resolution PDFs are capped before recognition.
+        doc = DocumentFile.from_pdf(file_bytes, scale=300 / 72)
     else:
         doc = DocumentFile.from_images(file_bytes)
 
@@ -319,7 +344,10 @@ def _run_doctr(file_bytes: bytes, filename: str) -> dict[str, Any]:
 # Ollama pass -> field-level KIE over the OCR'd text
 # --------------------------------------------------------------------------
 
-def _run_ollama_kie(text: str) -> dict[str, Any]:
+def _run_ollama_kie(
+    text: str,
+    cancel_check: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     if len(text) > OLLAMA_MAX_CHARS:
         # Guard from the fix list: don't hand Ollama something big enough
         # to crash/hang it. Truncate rather than skip entirely so short
@@ -329,28 +357,44 @@ def _run_ollama_kie(text: str) -> dict[str, Any]:
     prompt = _KIE_PROMPT.format(fields=json.dumps(TARGET_FIELDS), text=text)
 
     last_err: Exception | None = None
-    for attempt in range(OLLAMA_MAX_RETRIES + 1):
-        try:
-            resp = requests.post(
-                OLLAMA_URL,
-                json={
-                    "model": OLLAMA_MODEL,
-                    "prompt": prompt,
-                    "stream": False,
-                    "options": {"temperature": 0},
-                },
-                timeout=120,
-            )
-            resp.raise_for_status()
-            raw = resp.json().get("response", "").strip()
-            raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-            parsed = json.loads(raw)
-            return {k: parsed.get(k) for k in TARGET_FIELDS}
-        except (requests.RequestException, json.JSONDecodeError) as exc:
-            last_err = exc
-            if attempt < OLLAMA_MAX_RETRIES:
-                time.sleep(2 * (attempt + 1))
-                continue
+    # Bulk reprocessing enqueues independent documents concurrently. Hold a
+    # process-shared lock so only one document prompt reaches Ollama at a time.
+    with _ollama_request_lock(cancel_check):
+        for attempt in range(OLLAMA_MAX_RETRIES + 1):
+            try:
+                with requests.post(
+                    OLLAMA_URL,
+                    json={
+                        "model": OLLAMA_MODEL,
+                        "prompt": prompt,
+                        "stream": True,
+                        "options": {"temperature": 0},
+                    },
+                    # This is one document per request. Let Ollama finish it
+                    # without a client-side timeout, even for slow documents.
+                    timeout=None,
+                    stream=True,
+                ) as resp:
+                    resp.raise_for_status()
+                    response_parts: list[str] = []
+                    for line in resp.iter_lines():
+                        if cancel_check:
+                            cancel_check()
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        response_parts.append(str(chunk.get("response") or ""))
+                        if chunk.get("done"):
+                            break
+                raw = "".join(response_parts).strip()
+                raw = raw.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+                parsed = json.loads(raw)
+                return {k: parsed.get(k) for k in TARGET_FIELDS}
+            except (requests.RequestException, json.JSONDecodeError) as exc:
+                last_err = exc
+                if attempt < OLLAMA_MAX_RETRIES:
+                    time.sleep(2 * (attempt + 1))
+                    continue
 
     raise RuntimeError(
         f"Ollama field extraction failed after {OLLAMA_MAX_RETRIES + 1} attempts: "
@@ -366,14 +410,21 @@ def _run_ollama_kie(text: str) -> dict[str, Any]:
 # used - that part of the interface is worth keeping, the name isn't.
 # --------------------------------------------------------------------------
 
-def run_doctr_extraction(*, file_bytes: bytes, filename: str) -> ExtractionResult:
+def run_doctr_extraction(
+    *,
+    file_bytes: bytes,
+    filename: str,
+    cancel_check: Callable[[], None] | None = None,
+) -> ExtractionResult:
     timer = ExtractionTimer(verbose=VERBOSE).start()
 
     with timer.stage("doctr_ocr"):
         ocr = _run_doctr(file_bytes, filename)
+    if cancel_check:
+        cancel_check()
 
     with timer.stage("ollama_kie"):
-        fields = _run_ollama_kie(ocr["full_text"])
+        fields = _run_ollama_kie(ocr["full_text"], cancel_check=cancel_check)
 
     processing_log = timer.finish()
     if VERBOSE:

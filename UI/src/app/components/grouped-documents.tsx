@@ -3,6 +3,7 @@ import { DocumentCard, type Document } from "@/app/components/document-card";
 import { FileText } from "lucide-react";
 import { Badge } from "@/app/components/ui/badge";
 import { MoveProjectDialog } from "@/app/components/move-project-dialog";
+import { formatDisplayTerm } from "@/lib/tag-display";
 
 interface GroupedDocumentsProps {
   documents: Document[];
@@ -13,6 +14,7 @@ interface GroupedDocumentsProps {
   onEditTags?: (doc: Document) => void;
   onMoveProject?: (doc: Document, projectName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
+  onCancelProcessing?: (doc: Document) => void;
   onToggleWorkspace?: (doc: Document) => void;
   availableTags?: string[];
   darkMode?: boolean;
@@ -20,11 +22,7 @@ interface GroupedDocumentsProps {
 
 const getDocumentTypeLabel = (type: string) => {
   if (!type || type === "Other") return "Other";
-  return type
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+  return formatDisplayTerm(type);
 };
 
 const getProjectLabel = (project: string) =>
@@ -48,6 +46,7 @@ export function GroupedDocuments({
   onEditTags,
   onMoveProject,
   onReprocess,
+  onCancelProcessing,
   onToggleWorkspace,
   availableTags = [],
   darkMode,
@@ -231,13 +230,21 @@ export function GroupedDocuments({
                                 >
                                   Reprocess
                                 </button>
+                                {onCancelProcessing && doc.workflow.toLowerCase() === "processing" && (
+                                  <button
+                                    className="text-xs text-red-600 hover:underline"
+                                    onClick={() => onCancelProcessing(doc)}
+                                  >
+                                    Cancel Processing
+                                  </button>
+                                )}
                               </div>
 
                               {doc.tags?.length > 0 && (
                                 <div className="mt-3 flex flex-wrap gap-1">
                                   {doc.tags.slice(0, 4).map((tag) => (
                                     <Badge key={tag} variant="secondary">
-                                      {tag}
+                                      {formatDisplayTerm(tag)}
                                     </Badge>
                                   ))}
                                 </div>

@@ -14,7 +14,6 @@ class DocumentType(enum.Enum):
 
     Parameters:
         document: Document value used by this model/schema.
-        invoice: Invoice value used by this model/schema.
         statement: Statement value used by this model/schema.
         outgoing_invoice: Outgoing invoice value used by this model/schema.
         incoming_invoice: Incoming invoice value used by this model/schema.
@@ -25,7 +24,6 @@ class DocumentType(enum.Enum):
         other: Other value used by this model/schema.
     """
     document = "document"
-    invoice = "invoice"
     statement = "statement"
     outgoing_invoice = "outgoing_invoice"
     incoming_invoice = "incoming_invoice"
@@ -65,6 +63,7 @@ class Document(Base):
     document_type_tag_id = Column(UUID(as_uuid=True), ForeignKey("tag_catalog.id", ondelete="SET NULL", name="fk_documents_document_type_tag_id"), nullable=True)
     data = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     due_date = Column(sa.Date, nullable=True)
+    paid_at = Column(sa.DateTime(timezone=True), nullable=True)
     workflow_notes = Column(sa.Text, nullable=True)
 
     document_type_tag = relationship("TagCatalog", foreign_keys=[document_type_tag_id])
@@ -112,6 +111,8 @@ class Document(Base):
         if db is None:
             raise ValueError("Document must be attached to a session to set its type")
         name = str(getattr(name, "value", name)).lower()
+        if name == "invoice":
+            raise ValueError("Use incoming_invoice or outgoing_invoice instead of invoice")
         tag = db.query(TagCatalog).filter_by(name=name, kind="document_type").one_or_none()
         if tag is None:
             tag = TagCatalog(name=name, kind="document_type")

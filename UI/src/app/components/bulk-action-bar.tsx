@@ -36,9 +36,9 @@ import {
 import type { Document } from "@/app/components/document-card";
 import { MoveProjectDialogWithTrigger } from "@/app/components/move-project-dialog";
 
-type WorkflowStatus = "failed" | "uploaded" | "needs review";
+type WorkflowStatus = "failed" | "uploaded" | "needs review" | "reviewed";
 
-const WORKFLOW_STAGES: WorkflowStatus[] = ["failed", "uploaded", "needs review"];
+const WORKFLOW_STAGES: WorkflowStatus[] = ["failed", "uploaded", "needs review", "reviewed"];
 
 interface BulkActionBarProps {
   documents: Document[];

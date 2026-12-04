@@ -24,6 +24,7 @@ import { normalizeWorkflowStatus } from "@/lib/dms";
 import { tagsForDisplay } from "@/lib/tag-display";
 import { MoveProjectDialog } from "@/app/components/move-project-dialog";
 import { RenameDocumentDialog } from "@/app/components/rename-document-dialog";
+import { formatDisplayTerm } from "@/lib/tag-display";
 
 export interface Document {
   id: string;
@@ -47,6 +48,8 @@ export interface Document {
   pageCount?: number | null;
   inWorkspace?: boolean;
   workflowNotes?: string | null;
+  confidence?: number | null;
+  correctedAt?: string | null;
 }
 
 interface DocumentCardProps {
@@ -58,6 +61,7 @@ interface DocumentCardProps {
   onEditTags?: (doc: Document) => void;
   onMoveProject?: (doc: Document, projectName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
+  onCancelProcessing?: (doc: Document) => void;
   availableTags?: string[];
   darkMode?: boolean;
   onRename?: (doc: Document, newName: string) => Promise<void>;
@@ -77,7 +81,11 @@ const getWorkflowColor = (workflow: string) => {
       return "bg-amber-100 text-amber-800 border-amber-300";
     case "failed":
       return "bg-red-100 text-red-800 border-red-300";
+    case "cancelled":
+      return "bg-gray-100 text-gray-700 border-gray-300";
     case "uploaded":
+      return "bg-green-200 text-green-900 border-green-500";
+    case "reviewed":
       return "bg-green-100 text-green-800 border-green-300";
     case "approved":
     case "published":
@@ -97,10 +105,12 @@ const getWorkflowIcon = (workflow: string) => {
     case "processing":
       return <Clock3 className="h-3.5 w-3.5" />;
     case "failed":
+    case "cancelled":
       return <XCircle className="h-3.5 w-3.5" />;
     case "needs review":
       return <AlertTriangle className="h-3.5 w-3.5" />;
     case "uploaded":
+    case "reviewed":
       return <CheckCircle2 className="h-3.5 w-3.5" />;
     default:
       return null;
@@ -108,19 +118,11 @@ const getWorkflowIcon = (workflow: string) => {
 };
 
 function formatTagLabel(tag: string): string {
-  const colon = tag.indexOf(":");
-  if (colon < 0) return tag.replace(/_/g, " ");
-  const kind = tag.slice(0, colon).replace(/_/g, " ");
-  const value = tag.slice(colon + 1).replace(/_/g, " ");
-  return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}: ${value}`;
+  return formatDisplayTerm(tag);
 }
 
 function formatDocumentType(type: string): string {
-  return type
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+  return formatDisplayTerm(type);
 }
 
 export function DocumentCard({
@@ -133,6 +135,7 @@ export function DocumentCard({
   onMoveProject,
   onRename,
   onReprocess,
+  onCancelProcessing,
   availableTags = [],
   darkMode,
 }: DocumentCardProps) {
@@ -209,6 +212,11 @@ export function DocumentCard({
               )}
               {onRename && (
                 <DropdownMenuItem onClick={() => setRenameOpen(true)}>Rename</DropdownMenuItem>
+              )}
+              {onCancelProcessing && normalizeWorkflowStatus(document.workflow).toLowerCase() === "processing" && (
+                <DropdownMenuItem className="text-red-600" onClick={() => onCancelProcessing(document)}>
+                  Cancel Processing
+                </DropdownMenuItem>
               )}
               {onReprocess && <DropdownMenuItem onClick={() => onReprocess(document)}>Reprocess</DropdownMenuItem>}
             </DropdownMenuContent>

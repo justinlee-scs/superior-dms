@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import logging
 import json
-from datetime import datetime, timezone
+import os
+import copy
+from datetime import date, datetime, timezone
 from typing import Any, Literal, Optional
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -19,9 +22,11 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.db.models.document_versions import DocumentVersion
-from app.db.models.ocr_correction import OCRCorrectionQueue, OCRWordBox, ExtractionFieldCorrection
+from app.db.models.ocr_correction import CorrectionStatus, OCRCorrectionQueue, OCRWordBox, ExtractionFieldCorrection
 from app.db.models.documents import Document
+from app.db.models.enums import ProcessingStatus
 from app.db.models.tag_catalog import TagCatalog
+from app.db.models.training_feedback_event import TrainingFeedbackEvent
 from app.db.models.user import User
 from app.auth.deps import get_current_user  # adjust if the real dependency lives elsewhere
 from app.services.extraction.field_confidence import compute_field_confidences
@@ -37,7 +42,69 @@ router = APIRouter(prefix="/correction-queue", tags=["correction-queue"])
 # Same threshold doctr_engine.py flags on - a field is "low confidence"
 # if its matched word confidence falls below this, or if no word could
 # be matched to it at all (treated as needing review, not assumed fine).
-FIELD_CONFIDENCE_THRESHOLD = 0.70
+FIELD_CONFIDENCE_THRESHOLD = float(os.getenv("OCR_CONFIDENCE_THRESHOLD", "0.70"))
+INVOICE_FIELD_ORDER = (
+    "document_type",
+    "bill_to",
+    "vendor",
+    "account_number",
+    "invoice_number",
+    "document_date",
+    "due_date",
+    "gst_number",
+    "grand_total",
+)
+
+
+def _ordered_fields(fields: dict[str, Any]) -> dict[str, Any]:
+    order = {name: index for index, name in enumerate(INVOICE_FIELD_ORDER)}
+    return dict(sorted(fields.items(), key=lambda item: order.get(item[0], len(order))))
+
+
+def _canonical_type_value(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    # A bare "invoice" does not indicate whether it is incoming or outgoing.
+    # Keep that ambiguity unresolved; never silently classify it as incoming.
+    if value.lower() == "invoice":
+        return None
+    return value
+
+
+def _canonical_document_type(document: Document | None) -> str | None:
+    if document is None:
+        return None
+    value = document.document_type or normalize_extracted_fields(document.data).get("document_type")
+    return _canonical_type_value(value)
+
+
+def _field_confidence_details(
+    fields: dict[str, Any],
+    word_boxes: list[dict[str, Any]],
+    ocr_meta: dict[str, Any] | None,
+) -> dict[str, tuple[float | None, str]]:
+    scores = compute_field_confidences(fields, word_boxes)
+    if word_boxes:
+        return {
+            name: (score, "word" if score is not None else "unknown")
+            for name, score in scores.items()
+        }
+
+    # Older queue rows did not persist OCR words for clean documents. Use
+    # their document-level OCR score as an explicitly marked fallback until
+    # the document is reprocessed and field-level evidence is available.
+    average = (ocr_meta or {}).get("confidence_average")
+    try:
+        average_score = float(average) if average is not None else None
+    except (TypeError, ValueError):
+        average_score = None
+    if average_score is not None and not 0 <= average_score <= 1:
+        average_score = None
+    return {
+        name: (average_score, "document" if average_score is not None else "unknown")
+        for name in fields
+    }
 
 
 # --------------------------------------------------------------------------
@@ -62,6 +129,7 @@ class FieldOut(BaseModel):
     field_name: str
     value: Any
     confidence: Optional[float]  # None = no matching word found, treat as needs-review
+    confidence_source: str
     low_confidence: bool
 
 
@@ -120,10 +188,12 @@ def list_queue(
             select(OCRWordBox).where(OCRWordBox.document_version_id == item.document_version_id)
         ).scalars().all()
         word_dicts = [{"text_raw": b.text_raw, "confidence": b.confidence} for b in boxes]
-        field_confidences = compute_field_confidences(fields, word_dicts)
+        field_confidences = _field_confidence_details(
+            fields, word_dicts, dv.ocr_meta if dv else None
+        )
         low_conf_count = sum(
-            1 for c in field_confidences.values()
-            if c is None or c < FIELD_CONFIDENCE_THRESHOLD
+            1 for confidence, _source in field_confidences.values()
+            if confidence is None or confidence < FIELD_CONFIDENCE_THRESHOLD
         )
         out.append(QueueItemOut(
             id=str(item.id),
@@ -133,11 +203,7 @@ def list_queue(
             low_confidence_field_count=low_conf_count,
             total_field_count=len(fields),
             filename=dv.document.filename if dv and dv.document else "unknown",
-            document_type=(
-                dv.document.document_type
-                if dv and dv.document and dv.document.document_type
-                else None
-            ),
+            document_type=_canonical_document_type(dv.document if dv else None),
         ))
     return out
 
@@ -163,31 +229,42 @@ def get_document_for_review(
         db.commit()
 
     fields = normalize_extracted_fields(dv.extraction)
-    # The document row is canonical for type. If extraction did not return
-    # a type or due date, show the value the app actually stores rather than
-    # a blank that could accidentally erase existing canonical data.
-    if fields.get("document_type") is None and dv.document and dv.document.document_type:
-        fields["document_type"] = dv.document.document_type
+    # The document row is canonical for type. Always use its value so the
+    # correction form and JSON do not disagree with the saved document.
+    canonical_type = _canonical_document_type(dv.document) or _canonical_type_value(fields.get("document_type"))
+    if canonical_type:
+        fields["document_type"] = canonical_type
+    elif "document_type" in fields and _canonical_type_value(fields["document_type"]) is None:
+        # Prevent the extractor's generic "INVOICE" label from leaking into
+        # the correction form or JSON. The reviewer can choose either direction.
+        fields["document_type"] = None
     if fields.get("due_date") is None and dv.document and dv.document.due_date:
         fields["due_date"] = dv.document.due_date.isoformat()
     boxes = db.execute(
         select(OCRWordBox).where(OCRWordBox.document_version_id == document_version_id)
     ).scalars().all()
     word_dicts = [{"text_raw": b.text_raw, "confidence": b.confidence} for b in boxes]
-    field_confidences = compute_field_confidences(fields, word_dicts)
+    field_confidences = _field_confidence_details(fields, word_dicts, dv.ocr_meta)
 
     field_list = [
         FieldOut(
             field_name=name,
             value=value,
-            confidence=field_confidences.get(name),
+            confidence=field_confidences.get(name, (None, "unknown"))[0],
+            confidence_source=field_confidences.get(name, (None, "unknown"))[1],
             low_confidence=(
-                field_confidences.get(name) is None
-                or field_confidences.get(name) < FIELD_CONFIDENCE_THRESHOLD
+                field_confidences.get(name, (None, "unknown"))[0] is None
+                or field_confidences.get(name, (None, "unknown"))[0] < FIELD_CONFIDENCE_THRESHOLD
             ),
         )
-        for name, value in fields.items()
+        for name, value in _ordered_fields(fields).items()
     ]
+
+    stored_data = normalize_extracted_fields(dv.document.data) if dv.document else {}
+    if canonical_type:
+        stored_data["document_type"] = canonical_type
+    if dv.document and dv.document.due_date:
+        stored_data["due_date"] = dv.document.due_date.isoformat()
 
     return DocumentDetailOut(
         document_version_id=str(document_version_id),
@@ -200,7 +277,7 @@ def get_document_for_review(
             .order_by(TagCatalog.name.asc())
             .all()
         ],
-        document_data=normalize_extracted_fields(dv.document.data) if dv.document else {},
+        document_data=_ordered_fields(stored_data),
     )
 
 
@@ -222,8 +299,11 @@ def submit_correction(
         raise HTTPException(404, "Not in correction queue")
 
     original_fields = normalize_extracted_fields(dv.extraction)
-    if original_fields.get("document_type") is None and dv.document and dv.document.document_type:
-        original_fields["document_type"] = dv.document.document_type
+    canonical_type = _canonical_document_type(dv.document) or _canonical_type_value(original_fields.get("document_type"))
+    if canonical_type:
+        original_fields["document_type"] = canonical_type
+    elif "document_type" in original_fields and _canonical_type_value(original_fields["document_type"]) is None:
+        original_fields["document_type"] = None
     if original_fields.get("due_date") is None and dv.document and dv.document.due_date:
         original_fields["due_date"] = dv.document.due_date.isoformat()
 
@@ -248,6 +328,7 @@ def submit_correction(
             f"every extracted field must be accepted, corrected, or rejected before submit.",
         )
 
+    submission_id = uuid4()
     corrected_fields = dict(original_fields)
     for fr in payload.fields:
         field_name = canonical_field_name(fr.field_name)
@@ -257,6 +338,7 @@ def submit_correction(
             field_name=field_name,
             value_raw=_correction_text(raw_value),
             value_corrected=_correction_text(fr.value_corrected),
+            submission_id=submission_id,
         ))
         if fr.action == "rejected":
             corrected_fields[field_name] = None
@@ -275,6 +357,20 @@ def submit_correction(
             or document.current_version_id == dv.id
         )
     )
+    queue_item.submission_id = submission_id
+    queue_item.undo_snapshot = {
+        "extraction": copy.deepcopy(dv.extraction),
+        "processing_status": dv.processing_status.value,
+        "updates_document": updates_document,
+        "document_data": copy.deepcopy(document.data or {}) if document else {},
+        "document_type_tag_id": (
+            str(document.document_type_tag_id)
+            if document and document.document_type_tag_id
+            else None
+        ),
+        "due_date": document.due_date.isoformat() if document and document.due_date else None,
+        "label_tags": list(document.label_tags or []) if document else [],
+    }
     if document and updates_document:
         # documents.data is the queryable, canonical field snapshot for the
         # active version. Keep it in sync with the corrected version JSON.
@@ -290,6 +386,11 @@ def submit_correction(
                 raise HTTPException(422, "Document type must be a type name")
             else:
                 normalized_type = normalize_tag(type_value)
+                if normalized_type == "invoice":
+                    raise HTTPException(
+                        422,
+                        "Use incoming_invoice or outgoing_invoice instead of invoice.",
+                    )
                 type_tag = db.query(TagCatalog).filter_by(
                     name=normalized_type, kind="document_type"
                 ).one_or_none()
@@ -327,6 +428,7 @@ def submit_correction(
         document.data = document_data
 
     dv.extraction = corrected_fields
+    dv.processing_status = ProcessingStatus.reviewed
     queue_item.status = "confirmed"
     queue_item.confirmed_at = datetime.now(timezone.utc)
     queue_item.confirmed_by = user.id
@@ -354,6 +456,7 @@ def submit_correction(
             model_version=(dv.ocr_meta or {}).get("model_version"),
             source="correction_queue",
             include_in_training=True,
+            submission_id=submission_id,
         )
     except Exception:
         logger.warning(
@@ -371,4 +474,72 @@ def submit_correction(
         "tags": document.label_tags if document else [],
         "document_data": document.data if document else {},
         "extraction": corrected_fields,
+    }
+
+
+@router.post("/{document_version_id}/undo")
+def undo_correction(
+    document_version_id: str,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    dv = db.get(DocumentVersion, document_version_id)
+    if not dv:
+        raise HTTPException(404, "Document version not found")
+
+    queue_item = db.execute(
+        select(OCRCorrectionQueue).where(
+            OCRCorrectionQueue.document_version_id == document_version_id
+        )
+    ).scalar_one_or_none()
+    if not queue_item:
+        raise HTTPException(404, "Not in correction queue")
+    if queue_item.status != CorrectionStatus.confirmed:
+        raise HTTPException(409, "This correction has not been accepted")
+    if not queue_item.undo_snapshot or not queue_item.submission_id:
+        raise HTTPException(409, "This correction cannot be undone")
+
+    snapshot = queue_item.undo_snapshot
+    dv.extraction = copy.deepcopy(snapshot.get("extraction"))
+    try:
+        dv.processing_status = ProcessingStatus(snapshot["processing_status"])
+    except (KeyError, ValueError):
+        dv.processing_status = ProcessingStatus.needs_review
+
+    document = dv.document
+    still_current = bool(
+        document
+        and (
+            document.current_version_id is None
+            or document.current_version_id == dv.id
+        )
+    )
+    if document and snapshot.get("updates_document") and still_current:
+        document.data = copy.deepcopy(snapshot.get("document_data") or {})
+        previous_type_id = snapshot.get("document_type_tag_id")
+        document.document_type_tag = (
+            db.get(TagCatalog, UUID(previous_type_id)) if previous_type_id else None
+        )
+        previous_due_date = snapshot.get("due_date")
+        document.due_date = date.fromisoformat(previous_due_date) if previous_due_date else None
+        document.label_tags = snapshot.get("label_tags") or []
+
+    feedback_event = db.query(TrainingFeedbackEvent).filter_by(
+        submission_id=queue_item.submission_id
+    ).one_or_none()
+    if feedback_event:
+        feedback_event.include_in_training = False
+
+    queue_item.status = CorrectionStatus.pending
+    queue_item.confirmed_at = None
+    queue_item.confirmed_by = None
+    db.commit()
+
+    return {
+        "status": "undone",
+        "document_version_id": document_version_id,
+        "document_updated": bool(
+            document and snapshot.get("updates_document") and still_current
+        ),
+        "document_data": document.data if document and still_current else {},
     }

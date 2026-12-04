@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Search, Calendar, User, Tag, X, ToggleLeft, ToggleRight, Plus, Trash2 } from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import { Search, Calendar, User, Tag, X, ToggleLeft, ToggleRight, Plus, Trash2, ChevronDown, ChevronRight, FileText } from "lucide-react";
 import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { Badge } from "@/app/components/ui/badge";
@@ -15,25 +15,34 @@ import {
   SelectValue,
 } from "@/app/components/ui/select";
 import { cn } from "@/app/components/ui/utils";
+import { formatDisplayTerm } from "@/lib/tag-display";
 
 export interface FilterState {
   searchText: string;
   selectedTags: string[];
+  selectedDocumentTypes: string[];
   author: string;
   dateRange: string;
   startDate?: Date;
   endDate?: Date;
   tagMatchMode?: "any" | "all"; // New: tag matching mode
+  showUnreliableData?: boolean;
+  recentlyCorrectedOnly?: boolean;
 }
 
 interface SearchFiltersProps {
   filters: FilterState;
   onFiltersChange: (filters: FilterState) => void;
   availableTags: string[];
+  availableDocumentTypes: string[];
   availableAuthors: string[];
   onCreateTag?: (tag: string) => Promise<void> | void;
   onDeleteTagFromPool?: (tag: string) => Promise<void> | void;
   canDeleteTagFromPool?: boolean;
+  onCreateDocumentType?: (type: string) => Promise<void> | void;
+  onDeleteDocumentType?: (type: string) => Promise<void> | void;
+  canCreateDocumentType?: boolean;
+  canDeleteDocumentType?: boolean;
   darkMode?: boolean; // New: dark mode prop
   className?: string;
   variant?: "sidebar" | "drawer";
@@ -44,19 +53,32 @@ export function SearchFilters({
   filters,
   onFiltersChange,
   availableTags,
+  availableDocumentTypes,
   availableAuthors,
   onCreateTag,
   onDeleteTagFromPool,
   canDeleteTagFromPool,
+  onCreateDocumentType,
+  onDeleteDocumentType,
+  canCreateDocumentType,
+  canDeleteDocumentType,
   darkMode,
   className,
   variant = "sidebar",
   headerAction,
 }: SearchFiltersProps) {
+  const filterId = useId();
+  const tagContentId = `${filterId}-tag-filter-content`;
+  const typeContentId = `${filterId}-document-type-filter-content`;
   const [tagSearchText, setTagSearchText] = useState("");
   const [newTagText, setNewTagText] = useState("");
   const [authorSearchText, setAuthorSearchText] = useState("");
   const [tagDeleteMode, setTagDeleteMode] = useState(false);
+  const [tagsExpanded, setTagsExpanded] = useState(true);
+  const [typesExpanded, setTypesExpanded] = useState(true);
+  const [typesManageMode, setTypesManageMode] = useState(false);
+  const [newTypeText, setNewTypeText] = useState("");
+  const [typeSearchText, setTypeSearchText] = useState("");
 
   const updateFilter = (key: keyof FilterState, value: any) => {
     onFiltersChange({ ...filters, [key]: value });
@@ -65,8 +87,19 @@ export function SearchFilters({
   const filteredAvailableTags = useMemo(() => {
     if (!tagSearchText.trim()) return availableTags;
     const q = tagSearchText.trim().toLowerCase();
-    return availableTags.filter((tag) => tag.toLowerCase().includes(q));
+    return availableTags.filter((tag) =>
+      tag.toLowerCase().includes(q) || formatDisplayTerm(tag).toLowerCase().includes(q),
+    );
   }, [availableTags, tagSearchText]);
+
+  const filteredAvailableDocumentTypes = useMemo(() => {
+    const query = typeSearchText.trim().toLowerCase();
+    return query
+      ? availableDocumentTypes.filter((type) =>
+        type.toLowerCase().includes(query) || formatDisplayTerm(type).toLowerCase().includes(query),
+      )
+      : availableDocumentTypes;
+  }, [availableDocumentTypes, typeSearchText]);
 
   const filteredAvailableAuthors = useMemo(() => {
     if (!authorSearchText.trim()) return availableAuthors;
@@ -85,27 +118,44 @@ export function SearchFilters({
     onFiltersChange({
       searchText: "",
       selectedTags: [],
+      selectedDocumentTypes: [],
       author: "",
       dateRange: "",
       startDate: undefined,
       endDate: undefined,
       tagMatchMode: "any", // Reset to default
+      showUnreliableData: false,
+      recentlyCorrectedOnly: false,
     });
   };
 
   const hasActiveFilters =
     filters.searchText ||
     filters.selectedTags.length > 0 ||
+    filters.selectedDocumentTypes.length > 0 ||
     filters.author ||
     filters.dateRange ||
     filters.startDate ||
-    filters.endDate;
+    filters.endDate ||
+    filters.showUnreliableData ||
+    filters.recentlyCorrectedOnly;
 
   const handleCreateTag = async () => {
     const nextTag = newTagText.trim();
     if (!nextTag || !onCreateTag) return;
     await onCreateTag(nextTag);
     setNewTagText("");
+  };
+
+  const handleCreateDocumentType = async () => {
+    const nextType = newTypeText.trim();
+    if (!nextType || !onCreateDocumentType) return;
+    try {
+      await onCreateDocumentType(nextType);
+      setNewTypeText("");
+    } catch {
+      // The parent reports API errors through the app toast.
+    }
   };
 
   return (
@@ -140,22 +190,35 @@ export function SearchFilters({
         <Input
           id="search"
           type="text"
-          placeholder="Search by keyword, author, vendor..."
+          placeholder="Search keywords, authors, tags, document types..."
           value={filters.searchText}
           onChange={(e) => updateFilter("searchText", e.target.value)}
           className={darkMode ? "bg-gray-800 border-gray-700 text-gray-100 placeholder:text-gray-500" : ""}
         />
         <p className={`text-xs ${darkMode ? "text-gray-400" : "text-gray-500"}`}>
-          Try: "Sarah Johnson", "atlas analysis", or "phoenix acme"
+          Try: a name, tag, or document type
         </p>
+      </div>
+
+      <div className="space-y-2 rounded-lg border p-3" role="group" aria-label="Data quality filters">
+        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.showUnreliableData)} onClick={() => updateFilter("showUnreliableData", !filters.showUnreliableData)} className="h-auto w-full justify-start px-2 text-left">
+          <span aria-hidden="true" className={`mr-2 inline-flex h-4 w-7 items-center rounded-full p-0.5 ${filters.showUnreliableData ? "bg-amber-500" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.showUnreliableData ? "translate-x-3" : ""}`} /></span>
+          Only show unreliable data <span className="ml-1 text-xs text-muted-foreground">(confidence below 70% or unknown)</span>
+        </Button>
+        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.recentlyCorrectedOnly)} onClick={() => updateFilter("recentlyCorrectedOnly", !filters.recentlyCorrectedOnly)} className="h-auto w-full justify-start px-2 text-left">
+          <span aria-hidden="true" className={`mr-2 inline-flex h-4 w-7 items-center rounded-full p-0.5 ${filters.recentlyCorrectedOnly ? "bg-blue-600" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.recentlyCorrectedOnly ? "translate-x-3" : ""}`} /></span>
+          Corrected in the last 30 days
+        </Button>
       </div>
 
       {/* Filter by Tags */}
       <div className={`space-y-3 rounded-xl border p-4 max-h-[50vh] overflow-y-auto ${darkMode ? "border-gray-700 bg-gray-800/70" : "border-gray-200 bg-white"}`}>
-        <Label className={`flex items-center gap-2 ${darkMode ? "text-gray-200" : ""}`}>
-          <Tag className="w-4 h-4" />
-          Tags
-        </Label>
+        <button type="button" aria-expanded={tagsExpanded} aria-controls={tagContentId} onClick={() => setTagsExpanded((expanded) => !expanded)} className={`flex w-full items-center gap-2 text-left font-medium ${darkMode ? "text-gray-200" : "text-gray-900"}`}>
+          {tagsExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          <Tag className="w-4 h-4" /> Tags
+          {filters.selectedTags.length > 0 && <span className="ml-auto text-xs">{filters.selectedTags.length} selected</span>}
+        </button>
+        <div id={tagContentId} hidden={!tagsExpanded} className="space-y-3">
         <Input
           type="text"
           placeholder="Search tags..."
@@ -237,7 +300,7 @@ export function SearchFilters({
                     }`}
                   onClick={() => toggleTag(tag)}
                 >
-                  <span className="truncate min-w-0">{tag}</span>
+                  <span className="truncate min-w-0">{formatDisplayTerm(tag)}</span>
                   {isSelected && <X className="w-3 h-3 ml-1 shrink-0" />}
                 </Badge>
                 {tagDeleteMode && canDeleteTagFromPool && onDeleteTagFromPool && (
@@ -246,7 +309,7 @@ export function SearchFilters({
                     variant="ghost"
                     size="sm"
                     className="h-6 px-2 text-red-600 hover:text-red-700"
-                    title={`Delete '${tag}' from tag pool`}
+                    title={`Delete '${formatDisplayTerm(tag)}' from tag pool`}
                     onClick={() => {
                       void onDeleteTagFromPool(tag);
                     }}
@@ -257,6 +320,66 @@ export function SearchFilters({
               </div>
             );
           })}
+        </div>
+        </div>
+      </div>
+
+      {/* Filter and manage document types */}
+      <div className={`space-y-3 rounded-xl border p-4 max-h-[50vh] overflow-y-auto ${darkMode ? "border-gray-700 bg-gray-800/70" : "border-gray-200 bg-white"}`}>
+        <button type="button" aria-expanded={typesExpanded} aria-controls={typeContentId} onClick={() => setTypesExpanded((expanded) => !expanded)} className={`flex w-full items-center gap-2 text-left font-medium ${darkMode ? "text-gray-200" : "text-gray-900"}`}>
+          {typesExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+          <FileText className="h-4 w-4" /> Document Types
+          {filters.selectedDocumentTypes.length > 0 && <span className="ml-auto text-xs">{filters.selectedDocumentTypes.length} selected</span>}
+        </button>
+        <div id={typeContentId} hidden={!typesExpanded} className="space-y-3">
+          <Input type="text" aria-label="Search document types" placeholder="Search document types..." value={typeSearchText} onChange={(event) => setTypeSearchText(event.target.value)} className={darkMode ? "bg-gray-800 border-gray-700 text-gray-100 placeholder:text-gray-500" : ""} />
+          {canCreateDocumentType && onCreateDocumentType && (
+            <div className="flex gap-2">
+              <Input aria-label="New document type" value={newTypeText} onChange={(event) => setNewTypeText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void handleCreateDocumentType(); }} placeholder="Add a document type..." className={darkMode ? "bg-gray-800 border-gray-700 text-gray-100 placeholder:text-gray-500" : ""} />
+              <Button type="button" variant="outline" size="sm" onClick={() => void handleCreateDocumentType()} disabled={!newTypeText.trim()}><Plus className="mr-1 h-4 w-4" /> Create</Button>
+            </div>
+          )}
+          {canDeleteDocumentType && onDeleteDocumentType && (
+            <Button
+              variant={typesManageMode ? "default" : "outline"}
+              size="sm"
+              onClick={() => setTypesManageMode((prev) => !prev)}
+              className={`h-7 text-xs ${typesManageMode
+                ? "bg-[#020825] text-gray-100 hover:bg-[#1a2248]"
+                : darkMode
+                  ? "text-gray-100"
+                  : ""
+              }`}
+            >
+              {typesManageMode ? "Done" : "Manage Types"}
+            </Button>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {filteredAvailableDocumentTypes.map((type) => {
+              const selected = filters.selectedDocumentTypes.includes(type);
+              return (
+                <div key={type} className="inline-flex min-w-0 items-center gap-1">
+                  <Badge variant={selected ? "default" : "outline"} role="checkbox" aria-checked={selected} tabIndex={0} className={`cursor-pointer rounded-full px-3 py-1 text-xs ${selected ? "bg-[#020825] text-white hover:bg-[#1a2248]" : darkMode ? "border-gray-600 text-gray-300 hover:bg-gray-700" : "border-gray-300 text-gray-700 hover:bg-gray-100"}`} onClick={() => updateFilter("selectedDocumentTypes", selected ? filters.selectedDocumentTypes.filter((item) => item !== type) : [...filters.selectedDocumentTypes, type])} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); updateFilter("selectedDocumentTypes", selected ? filters.selectedDocumentTypes.filter((item) => item !== type) : [...filters.selectedDocumentTypes, type]); } }}>
+                {formatDisplayTerm(type)}{selected && <X className="ml-1 inline h-3 w-3" />}
+                  </Badge>
+                  {typesManageMode && canDeleteDocumentType && onDeleteDocumentType && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-red-600 hover:text-red-700"
+                      title={`Delete '${formatDisplayTerm(type)}' from document types`}
+                      aria-label={`Delete document type '${formatDisplayTerm(type)}'`}
+                      onClick={() => void onDeleteDocumentType(type)}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+            {filteredAvailableDocumentTypes.length === 0 && <p className="text-xs text-gray-500">{availableDocumentTypes.length === 0 ? "No document types yet." : "No matching document types."}</p>}
+          </div>
         </div>
       </div>
 
@@ -437,8 +560,9 @@ export function SearchFilters({
               <p>• Text: "{filters.searchText}"</p>
             )}
             {filters.selectedTags.length > 0 && (
-              <p>• Tags ({filters.tagMatchMode === "all" ? "ALL" : "ANY"}): {filters.selectedTags.join(", ")}</p>
+              <p>• Tags ({filters.tagMatchMode === "all" ? "ALL" : "ANY"}): {filters.selectedTags.map(formatDisplayTerm).join(", ")}</p>
             )}
+            {filters.selectedDocumentTypes.length > 0 && <p>• Document types: {filters.selectedDocumentTypes.map(formatDisplayTerm).join(", ")}</p>}
             {filters.author && <p>• Author: {filters.author}</p>}
             {filters.dateRange && <p>• Date: {filters.dateRange}</p>}
           </div>

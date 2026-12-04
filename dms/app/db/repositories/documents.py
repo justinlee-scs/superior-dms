@@ -10,6 +10,7 @@ from app.db.models.user import User
 from app.db.models.training_feedback_event import TrainingFeedbackEvent
 from app.db.models.enums import ProcessingStatus
 from app.db.models.ocr_correction import CorrectionStatus, OCRCorrectionQueue, OCRWordBox
+from app.db.models.ocr_correction import ExtractionFieldCorrection
 from app.db.repositories.roles import inherited_role_names
 from app.services.extraction.tags import normalize_tag
 
@@ -292,12 +293,29 @@ def list_documents(
             func.lower(User.username).like(pattern),
             func.lower(func.coalesce(User.full_name, "")).like(pattern),
             func.lower(func.coalesce(DocumentVersion.extracted_text, "")).like(pattern),
+            Document.tags.any(
+                (TagCatalog.kind == "label") & func.lower(TagCatalog.name).like(pattern)
+            ),
+            Document.document_type_tag.has(func.lower(TagCatalog.name).like(pattern)),
         ))
     rows = rows_query.order_by(Document.created_at.desc()).all()
     ids = [doc.id for doc, _, _ in rows]
     version_rows = (db.query(DocumentVersion.document_id, DocumentVersion.id)
                     .filter(DocumentVersion.document_id.in_(ids))
                     .order_by(DocumentVersion.document_id, DocumentVersion.created_at).all()) if ids else []
+    corrected_at_by_version = {}
+    version_ids = [doc.current_version_id for doc, _, _ in rows if doc.current_version_id]
+    if version_ids:
+        corrected_at_by_version = dict(
+            db.query(
+                ExtractionFieldCorrection.document_version_id,
+                func.max(ExtractionFieldCorrection.created_at),
+            )
+            .filter(ExtractionFieldCorrection.document_version_id.in_(version_ids))
+            .filter(ExtractionFieldCorrection.value_raw.is_distinct_from(ExtractionFieldCorrection.value_corrected))
+            .group_by(ExtractionFieldCorrection.document_version_id)
+            .all()
+        )
     ids_by_doc: dict[UUID, list[UUID]] = {}
     for did, vid in version_rows:
         ids_by_doc.setdefault(did, []).append(vid)
@@ -312,6 +330,7 @@ def list_documents(
                        labels, doc.due_date, version.page_count if version else None,
                        version.storage_size_bytes if version else None, doc.workflow_notes,
                        uploader, len(ids_for_doc),
+                       corrected_at_by_version.get(version.id) if version else None,
                        ids_for_doc.index(doc.current_version_id) + 1 if doc.current_version_id in ids_for_doc else None))
     return result
 
@@ -344,6 +363,8 @@ def update_document_type(db: Session, document_id: UUID, document_type: str) -> 
     if not document:
         return None
     name = str(getattr(document_type, "value", document_type)).lower()
+    if name == "invoice":
+        raise ValueError("Use incoming_invoice or outgoing_invoice instead of invoice")
     tag = db.query(TagCatalog).filter_by(name=name, kind="document_type").one_or_none()
     if not tag:
         raise ValueError("Unknown document_type tag")
@@ -488,6 +509,7 @@ def list_upcoming_due_payments(
         .join(DocumentVersion, Document.current_version_id == DocumentVersion.id)
         .filter(
             Document.due_date.isnot(None),
+            Document.paid_at.is_(None),
             Document.due_date >= start_date,
             Document.due_date <= end_date,
         )

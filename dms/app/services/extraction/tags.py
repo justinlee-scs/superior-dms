@@ -33,7 +33,6 @@ SENSITIVE_PATTERNS: tuple[str, ...] = (
 CLASSIFICATION_TO_DOC_TYPE: dict[str, str] = {
     "incoming_invoice": "incoming_invoice",
     "outgoing_invoice": "outgoing_invoice",
-    "invoice": "invoice",
     "receipt": "receipt",
     "contract": "contract",
     "unknown": "document",
@@ -169,7 +168,7 @@ def _derive_document_type_tag(
         classification (type=DocumentClass | str | None): Function argument used by this operation.
     """
     explicit = _as_string(document_type)
-    if explicit:
+    if explicit and explicit.strip().lower() != "invoice":
         return f"document_type:{explicit}"
 
     inferred = _as_string(classification)

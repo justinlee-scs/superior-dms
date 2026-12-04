@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { createDocumentType, deleteDocumentType, listTagCatalog, type TagCatalogItem } from "@/lib/dms";
-import { tagsForDisplay } from "@/lib/tag-display";
+import { listTagCatalog, type TagCatalogItem } from "@/lib/dms";
+import { formatDisplayTerm, tagsForDisplay } from "@/lib/tag-display";
 
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
@@ -13,8 +13,25 @@ import {
   DialogTitle,
 } from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
+import { Calendar } from "@/app/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/app/components/ui/popover";
+import { CalendarDays } from "lucide-react";
+import { toast } from "sonner";
 
 import type { Document } from "@/app/components/document-card";
+
+function dateObject(value: string): Date | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, month - 1, day);
+}
+
+function isValidIsoDate(value: string): boolean {
+  const parsed = dateObject(value);
+  if (!parsed) return false;
+  const normalized = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
+  return normalized === value;
+}
 
 interface TagEditorDialogProps {
   open: boolean;
@@ -24,8 +41,6 @@ interface TagEditorDialogProps {
   onSave: (payload: { tags: string[]; dueDate: string | null; documentTypeTagId: string | null }) => Promise<void> | void;
   darkMode?: boolean;
   canAssignDocumentType?: boolean;
-  canCreateDocumentType?: boolean;
-  canDeleteDocumentType?: boolean;
 }
 
 export function TagEditorDialog({
@@ -36,18 +51,16 @@ export function TagEditorDialog({
   onSave,
   darkMode,
   canAssignDocumentType = false,
-  canCreateDocumentType = false,
-  canDeleteDocumentType = false,
 }: TagEditorDialogProps) {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<TagCatalogItem[]>([]);
   const [documentTypeTagId, setDocumentTypeTagId] = useState("");
   const [newTag, setNewTag] = useState("");
-  const [newType, setNewType] = useState("");
-  const [typeError, setTypeError] = useState("");
   const [searchTag, setSearchTag] = useState("");
   const [dueDate, setDueDate] = useState<string>("");
   const [saving, setSaving] = useState(false);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -55,42 +68,20 @@ export function TagEditorDialog({
     setDocumentTypeTagId(document?.documentTypeTagId ?? "");
     listTagCatalog().then(setCatalog).catch(() => setCatalog([]));
     setNewTag("");
-    setNewType("");
-    setTypeError("");
     setSearchTag("");
     setDueDate(document?.dueDate ?? "");
+    setSaveError(null);
   }, [open, document]);
 
   const labelTags = useMemo(() => catalog.filter((tag) => tag.kind === "label").map((tag) => tag.name), [catalog]);
   const typeTags = useMemo(() => catalog.filter((tag) => tag.kind === "document_type"), [catalog]);
-  const addType = async () => {
-    setTypeError("");
-    try {
-      const created = await createDocumentType(newType.trim());
-      setCatalog((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name)));
-      setDocumentTypeTagId(created.id);
-      setNewType("");
-    } catch (error) {
-      setTypeError(error instanceof Error ? error.message : "Could not add document type");
-    }
-  };
-
-  const removeType = async (tag: TagCatalogItem) => {
-    if (!window.confirm(`Delete document type '${tag.name}'? It must not be assigned to any documents.`)) return;
-    setTypeError("");
-    try {
-      await deleteDocumentType(tag.id);
-      setCatalog((current) => current.filter((item) => item.id !== tag.id));
-    } catch (error) {
-      setTypeError(error instanceof Error ? error.message : "Could not delete document type");
-    }
-  };
-
   const visiblePool = useMemo(() => {
     const pool = tagsForDisplay(labelTags.length ? labelTags : availableTags);
     if (!searchTag.trim()) return pool;
     const q = searchTag.trim().toLowerCase();
-    return pool.filter((tag) => tag.toLowerCase().includes(q));
+    return pool.filter((tag) =>
+      tag.toLowerCase().includes(q) || formatDisplayTerm(tag).toLowerCase().includes(q),
+    );
   }, [availableTags, labelTags, searchTag]);
 
   const toggleTag = (tag: string) => {
@@ -118,34 +109,49 @@ export function TagEditorDialog({
 
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Due date</p>
-            <Input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className={darkMode ? "bg-gray-800 border-gray-700 text-white" : ""}
-            />
+            <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Due Date [YYYY-MM-DD]</p>
+            <div className={`flex w-full overflow-hidden rounded-md border ${darkMode ? "border-gray-700 bg-gray-800" : "border-gray-200 bg-white"}`}>
+              <Input
+                type="text"
+                inputMode="numeric"
+                placeholder="YYYY-MM-DD"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                aria-label="Due date in YYYY-MM-DD format"
+                className={`min-w-0 flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 ${darkMode ? "text-white" : ""}`}
+              />
+              <Popover open={datePickerOpen} onOpenChange={setDatePickerOpen}>
+                <PopoverTrigger asChild>
+                  <button type="button" aria-label="Choose due date" className={`flex shrink-0 items-center border-l px-3 ${darkMode ? "border-gray-700 text-gray-200 hover:bg-gray-700" : "border-gray-200 text-gray-600 hover:bg-gray-50"}`}>
+                    <CalendarDays className="h-4 w-4" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className={darkMode ? "w-auto border-gray-700 bg-gray-900 p-2 text-gray-100" : "w-auto p-2"}>
+                  <Calendar
+                    mode="single"
+                    selected={dateObject(dueDate)}
+                    onSelect={(date) => {
+                      setDueDate(date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}` : "");
+                      setDatePickerOpen(false);
+                    }}
+                    captionLayout="dropdown"
+                    fromYear={1970}
+                    toYear={new Date().getFullYear() + 10}
+                    className={darkMode ? "rounded-md bg-gray-900 text-gray-100" : ""}
+                  />
+                </PopoverContent>
+              </Popover>
+            </div>
+            {dueDate && !isValidIsoDate(dueDate) && <p role="alert" className="text-xs text-red-500">Use a valid date in YYYY-MM-DD format.</p>}
           </div>
 
           <div className="space-y-2">
-            <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Document type</p>
+            <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Document Type</p>
             <select disabled={!canAssignDocumentType} value={documentTypeTagId} onChange={(event) => setDocumentTypeTagId(event.target.value)} className={`h-10 w-full rounded-md border px-3 ${darkMode ? "bg-gray-800 border-gray-700 text-white" : "bg-white"}`}>
               <option value="">No document type</option>
-              {typeTags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
+              {typeTags.map((tag) => <option key={tag.id} value={tag.id}>{formatDisplayTerm(tag.name)}</option>)}
             </select>
           </div>
-
-          {(canCreateDocumentType || canDeleteDocumentType) && <div className="space-y-2">
-            <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Manage document types</p>
-            {canCreateDocumentType && <div className="flex gap-2">
-              <Input value={newType} onChange={(event) => setNewType(event.target.value)} placeholder="e.g. purchase_order" />
-              <Button type="button" variant="outline" disabled={!newType.trim()} onClick={() => void addType()}>Add type</Button>
-            </div>}
-            {canDeleteDocumentType && <div className="flex flex-wrap gap-2">
-              {typeTags.map((tag) => <Button key={tag.id} type="button" size="sm" variant="outline" onClick={() => void removeType(tag)}>Remove {tag.name}</Button>)}
-            </div>}
-            {typeError && <p role="alert" className="text-sm text-red-600">{typeError}</p>}
-          </div>}
 
           <div className="space-y-2">
             <p className={`text-sm font-medium ${darkMode ? "text-gray-300" : ""}`}>Find labels</p>
@@ -170,7 +176,7 @@ export function TagEditorDialog({
                       className={`cursor-pointer ${!selected && darkMode ? "border-gray-500 text-gray-300" : ""}`}
                       onClick={() => toggleTag(tag)}
                     >
-                      {tag}
+                      {formatDisplayTerm(tag)}
                     </Badge>
                   );
                 })}
@@ -200,13 +206,14 @@ export function TagEditorDialog({
             <div className={`rounded-md border p-2 min-h-12 ${darkMode ? "border-gray-700 bg-gray-800" : ""}`}>
               <div className="flex flex-wrap gap-2">
                 {tagsForDisplay(selectedTags).map((tag) => (
-                  <Badge key={tag}>{tag}</Badge>
+                    <Badge key={tag}>{formatDisplayTerm(tag)}</Badge>
                 ))}
               </div>
             </div>
           </div>
         </div>
 
+        {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}
             className={darkMode ? "text-gray-300 hover:bg-gray-700" : ""}
@@ -214,14 +221,19 @@ export function TagEditorDialog({
             Cancel
           </Button>
           <Button
-            disabled={saving}
+              disabled={saving || Boolean(dueDate && !isValidIsoDate(dueDate))}
             onClick={async () => {
               setSaving(true);
+              setSaveError(null);
               try {
                 await onSave({ tags: selectedTags, dueDate: dueDate || null, documentTypeTagId: documentTypeTagId || null });
+                onOpenChange(false);
+              } catch (error) {
+                const message = error instanceof Error ? error.message : "Could not save document details";
+                setSaveError(message);
+                toast.error(message);
               } finally {
                 setSaving(false);
-                onOpenChange(false);
               }
             }}
           >

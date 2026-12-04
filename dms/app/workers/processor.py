@@ -12,6 +12,7 @@ from app.db.repositories.documents import load_document_version_bytes
 from app.db.models.document_versions import DocumentVersion
 from app.db.models.enums import ProcessingStatus
 from app.db.session import SessionLocal
+from app.processing.cancellation import ProcessingCancelled
 
 
 logger = logging.getLogger(__name__)
@@ -25,15 +26,34 @@ def process_document_version(db: Session, version_id: str | UUID) -> None:
     except (TypeError, ValueError):
         normalized_version_id = version_id
 
-    version = db.get(DocumentVersion, normalized_version_id)
-    if not version:
-        return
-
     try:
-        logger.info("Processing started version_id=%s", normalized_version_id)
-        # Commit immediately so UI does not remain on processing while OCR runs.
-        version.processing_status = ProcessingStatus.processing
+        def check_cancelled() -> None:
+            status = db.query(DocumentVersion.processing_status).filter(
+                DocumentVersion.id == normalized_version_id
+            ).scalar()
+            if status == ProcessingStatus.cancelled:
+                raise ProcessingCancelled()
+
+        started = (
+            db.query(DocumentVersion)
+            .filter(
+                DocumentVersion.id == normalized_version_id,
+                DocumentVersion.processing_status != ProcessingStatus.cancelled,
+            )
+            .update(
+                {DocumentVersion.processing_status: ProcessingStatus.processing},
+                synchronize_session=False,
+            )
+        )
         db.commit()
+        if not started:
+            check_cancelled()
+            return
+        version = db.get(DocumentVersion, normalized_version_id)
+        if not version:
+            return
+
+        logger.info("Processing started version_id=%s", normalized_version_id)
 
         file_bytes = load_document_version_bytes(db, normalized_version_id)
 
@@ -42,8 +62,22 @@ def process_document_version(db: Session, version_id: str | UUID) -> None:
             version_id=normalized_version_id,
             file_bytes=file_bytes,
             commit=True,
+            cancel_check=check_cancelled,
         )
         logger.info("Processing finished version_id=%s", normalized_version_id)
+
+    except ProcessingCancelled:
+        db.rollback()
+        version = (
+            db.query(DocumentVersion)
+            .populate_existing()
+            .filter(DocumentVersion.id == normalized_version_id)
+            .one_or_none()
+        )
+        if version:
+            version.processing_status = ProcessingStatus.cancelled
+            db.commit()
+        logger.info("Processing cancelled version_id=%s", normalized_version_id)
 
     except Exception:
         version = db.get(DocumentVersion, normalized_version_id)

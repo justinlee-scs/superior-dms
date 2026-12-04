@@ -25,15 +25,16 @@ interface WorkflowEditorProps {
   onOpenChange: (open: boolean) => void;
   onSave: (
     documentId: string,
-    workflow: "failed" | "uploaded" | "needs review",
+    workflow: "failed" | "uploaded" | "needs review" | "reviewed",
     notes: string,
   ) => Promise<void>;
 }
 
-const WORKFLOW_STAGES: Array<"failed" | "uploaded" | "needs review"> = [
+const WORKFLOW_STAGES: Array<"failed" | "uploaded" | "needs review" | "reviewed"> = [
   "failed",
   "uploaded",
   "needs review",
+  "reviewed",
 ];
 
 export function WorkflowEditor({
@@ -43,7 +44,7 @@ export function WorkflowEditor({
   onSave,
 }: WorkflowEditorProps) {
   const [selectedWorkflow, setSelectedWorkflow] = useState<
-    "failed" | "uploaded" | "needs review"
+    "failed" | "uploaded" | "needs review" | "reviewed"
   >("uploaded");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -51,7 +52,7 @@ export function WorkflowEditor({
   useEffect(() => {
     if (!document || !open) return;
     const wf = document.workflow.toLowerCase();
-    if (wf === "failed" || wf === "uploaded" || wf === "needs review") {
+    if (wf === "failed" || wf === "uploaded" || wf === "needs review" || wf === "reviewed") {
       setSelectedWorkflow(wf);
     } else {
       setSelectedWorkflow("uploaded");
@@ -86,7 +87,7 @@ export function WorkflowEditor({
         <div className="space-y-4 py-4">
           <div className="space-y-2">
             <Label htmlFor="workflow">Workflow Status</Label>
-            <Select value={selectedWorkflow} onValueChange={(v) => setSelectedWorkflow(v as "failed" | "uploaded" | "needs review")}>
+            <Select value={selectedWorkflow} onValueChange={(v) => setSelectedWorkflow(v as "failed" | "uploaded" | "needs review" | "reviewed")}>
               <SelectTrigger id="workflow">
                 <SelectValue />
               </SelectTrigger>

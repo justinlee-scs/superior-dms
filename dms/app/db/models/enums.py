@@ -6,7 +6,6 @@ class DocumentClass(str, Enum):
     """Top-level labels produced by document content classification.
 
     Parameters:
-        INVOICE: Enumeration member representing an allowed constant value.
         CONTRACT: Enumeration member representing an allowed constant value.
         RECEIPT: Enumeration member representing an allowed constant value.
         UNKNOWN: Enumeration member representing an allowed constant value.
@@ -14,7 +13,6 @@ class DocumentClass(str, Enum):
 
     INCOMING_INVOICE = "incoming_invoice"
     OUTGOING_INVOICE = "outgoing_invoice"
-    INVOICE = "invoice"
     CONTRACT = "contract"
     RECEIPT = "receipt"
     UNKNOWN = "unknown"
@@ -48,7 +46,9 @@ class ProcessingStatus(str, enum.Enum):
     processing = "processing"
     uploaded = "uploaded"
     needs_review = "needs review"
+    reviewed = "reviewed"
     failed = "failed"
+    cancelled = "cancelled"
     
     def __str__(self):
         return self.value

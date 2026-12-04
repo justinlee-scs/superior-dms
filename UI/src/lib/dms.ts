@@ -54,6 +54,13 @@ export type DuePaymentItem = {
   due_date: string;
 };
 
+export function updatePaymentStatus(documentId: string, paid: boolean) {
+  return apiFetch<{ document_id: string; paid: boolean }>(`/documents/${documentId}/payment-status`, {
+    method: "PATCH",
+    body: JSON.stringify({ paid }),
+  });
+}
+
 export type WorkspaceUpdateResponse = {
   id: string;
   in_workspace: boolean;
@@ -69,7 +76,7 @@ export type ProjectMoveResponse = {
 export type WorkflowUpdateResponse = {
   document_id: string;
   version_id: string;
-  status: "failed" | "uploaded" | "needs review";
+  status: "failed" | "uploaded" | "needs review" | "reviewed";
   notes: string | null;
 };
 
@@ -365,6 +372,12 @@ export function reprocessDocument(documentId: string) {
   });
 }
 
+export function cancelDocumentProcessing(documentId: string) {
+  return apiFetch<{ document_id: string; status: string }>(`/processing/documents/${documentId}/cancel`, {
+    method: "POST",
+  });
+}
+
 export function updateDocumentWorkspace(
   documentId: string,
   inWorkspace: boolean,
@@ -384,7 +397,7 @@ export function moveDocumentProject(documentId: string, projectName: string) {
 
 export function updateDocumentWorkflow(
   documentId: string,
-  payload: { status: "failed" | "uploaded" | "needs review"; notes: string | null },
+  payload: { status: "failed" | "uploaded" | "needs review" | "reviewed"; notes: string | null },
 ) {
   return apiFetch<WorkflowUpdateResponse>(`/documents/${documentId}/workflow`, {
     method: "PATCH",

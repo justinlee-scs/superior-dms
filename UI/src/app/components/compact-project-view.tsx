@@ -40,6 +40,7 @@ import { formatBytes, formatLocalDateFromDateOnly, formatPageCount } from "@/lib
 import { normalizeWorkflowStatus } from "@/lib/dms";
 import { MoveProjectDialog } from "@/app/components/move-project-dialog";
 import { RenameDocumentDialog } from "@/app/components/rename-document-dialog";
+import { formatDisplayTerm } from "@/lib/tag-display";
 
 type GroupField = "project" | "vendor" | "documentType";
 
@@ -53,6 +54,7 @@ interface CompactProjectViewProps {
   onMoveProject?: (doc: Document, projectName: string) => Promise<void>;
   onRename?: (doc: Document, newName: string) => Promise<void>;
   onReprocess?: (doc: Document) => void;
+  onCancelProcessing?: (doc: Document) => void;
   onOpenVersions?: (doc: Document) => void;
   onToggleWorkspace?: (doc: Document) => void;
   availableTags?: string[];
@@ -72,14 +74,7 @@ const getGroupValue = (doc: Document, field: GroupField): string => {
 };
 
 const formatGroupLabel = (value: string): string => {
-  return value
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map((part) => {
-      const normalized = part.toLocaleLowerCase();
-      return normalized.charAt(0).toLocaleUpperCase() + normalized.slice(1);
-    })
-    .join(" ");
+  return formatDisplayTerm(value);
 };
 
 const getFileIcon = (type: string) => {
@@ -99,7 +94,11 @@ const getWorkflowColor = (workflow: string, darkMode?: boolean) => {
       return `${base} ${darkMode ? "bg-amber-900/35 text-amber-300 border-amber-800" : "bg-amber-100 text-amber-800 border-amber-300"}`;
     case "failed":
       return `${base} ${darkMode ? "bg-red-950/50 text-red-300 border-red-700" : "bg-red-100 text-red-800 border-red-300"}`;
+    case "cancelled":
+      return `${base} ${darkMode ? "bg-gray-800 text-gray-300 border-gray-700" : "bg-gray-100 text-gray-700 border-gray-300"}`;
     case "uploaded":
+      return `${base} ${darkMode ? "bg-green-900/65 text-green-100 border-green-700" : "bg-green-200 text-green-900 border-green-500"}`;
+    case "reviewed":
       return `${base} ${darkMode ? "bg-green-900/35 text-green-300 border-green-800" : "bg-green-100 text-green-800 border-green-300"}`;
     case "approved":
     case "published":
@@ -119,10 +118,12 @@ const getWorkflowIcon = (workflow: string) => {
     case "processing":
       return <Clock3 className="h-3.5 w-3.5" />;
     case "failed":
+    case "cancelled":
       return <XCircle className="h-3.5 w-3.5" />;
     case "needs review":
       return <AlertTriangle className="h-3.5 w-3.5" />;
     case "uploaded":
+    case "reviewed":
       return <CheckCircle2 className="h-3.5 w-3.5" />;
     default:
       return null;
@@ -140,6 +141,7 @@ export function CompactProjectView({
   onEditTags,
   onMoveProject,
   onReprocess,
+  onCancelProcessing,
   onOpenVersions,
   onToggleWorkspace,
   onRename,
@@ -586,6 +588,11 @@ export function CompactProjectView({
                                             {onRename && (
                                               <DropdownMenuItem onClick={() => setRenameDoc(doc)}>
                                                 Rename
+                                              </DropdownMenuItem>
+                                            )}
+                                            {onCancelProcessing && normalizeWorkflowStatus(doc.workflow).toLowerCase() === "processing" && (
+                                              <DropdownMenuItem className="text-red-600" onClick={() => onCancelProcessing(doc)}>
+                                                Cancel Processing
                                               </DropdownMenuItem>
                                             )}
                                             <DropdownMenuItem

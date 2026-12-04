@@ -19,6 +19,7 @@ from PIL import Image, UnidentifiedImageError
 from app.db.session import get_db
 from app.auth.deps import get_current_user
 from app.db.models.user import User
+from app.db.models.documents import Document
 from app.db.models.enums import ProcessingStatus
 
 from app.services.rbac.permission_checker import require_permission
@@ -64,7 +65,9 @@ from app.schemas.documents import (
     DocumentResponse,
     DocumentRenameRequest,
     DocumentTypeUpdate,
+    DueDateUpdateRequest,
     DuePaymentItem,
+    PaymentStatusUpdateRequest,
     WorkflowUpdateRequest,
     WorkflowUpdateResponse,
     WorkspaceUpdateRequest,
@@ -355,6 +358,7 @@ def get_documents(
             document_type=doc.document_type or CLASSIFICATION,
             document_type_tag_id=doc.document_type_tag_id,
             confidence=confidence,
+            corrected_at=corrected_at,
             created_at=doc.created_at,
             current_version_id=doc.current_version_id,
             version_count=version_count or 1,
@@ -366,7 +370,7 @@ def get_documents(
             workflow_notes=workflow_notes,
             in_workspace=bool(doc.in_workspace),
         )
-        for doc, processing_status, CLASSIFICATION, confidence, tags, due_date, page_count, size_bytes, workflow_notes, uploader_username, version_count, current_version_number in rows
+        for doc, processing_status, CLASSIFICATION, confidence, tags, due_date, page_count, size_bytes, workflow_notes, uploader_username, version_count, corrected_at, current_version_number in rows
     ]
 
 
@@ -496,6 +500,54 @@ def get_upcoming_due_payments(
         for doc, version in rows
         if doc.due_date is not None
     ]
+
+
+@router.patch("/{document_id}/payment-status")
+def update_payment_status(
+    document_id: UUID,
+    payload: PaymentStatusUpdateRequest,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission(Permissions.DOCUMENT_DUE_PAYMENTS)),
+):
+    """Mark an invoice paid or restore it to upcoming payments."""
+    document = get_document_by_id(db=db, document_id=document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if payload.paid and document.paid_at is None:
+        document.paid_at = datetime.now(timezone.utc)
+    elif not payload.paid:
+        document.paid_at = None
+    db.commit()
+    return {"document_id": document_id, "paid": document.paid_at is not None}
+
+
+@router.patch("/{document_id}/versions/{version_id}/due-date")
+def update_document_version_due_date(
+    document_id: UUID,
+    version_id: UUID,
+    payload: DueDateUpdateRequest,
+    db: Session = Depends(get_db),
+    _=Depends(require_permission(Permissions.DOCUMENT_TAG_EDIT)),
+):
+    """Update the due date in the document's canonical and extracted data."""
+    version = get_document_version_by_id(db=db, version_id=version_id)
+    if not version or version.document_id != document_id:
+        raise HTTPException(status_code=404, detail="Document version not found")
+
+    document = version.document
+    document.due_date = payload.due_date
+    document_data = dict(document.data or {})
+    document_data["due_date"] = payload.due_date.isoformat() if payload.due_date else None
+    document.data = document_data
+    extraction = dict(version.extraction or {})
+    extraction["due_date"] = payload.due_date.isoformat() if payload.due_date else None
+    version.extraction = extraction
+    db.commit()
+
+    return {
+        "due_date": payload.due_date.isoformat() if payload.due_date else None,
+        "tags": document.label_tags or [],
+    }
 
 
 @router.post("/bulk-download")
@@ -714,7 +766,7 @@ def set_document_workflow(
     if payload.status == ProcessingStatus.processing:
         raise HTTPException(
             status_code=400,
-            detail="Workflow status must be failed, uploaded, or needs review",
+            detail="Workflow status must be failed, uploaded, needs review, or reviewed",
         )
     version = update_document_workflow(
         db=db,

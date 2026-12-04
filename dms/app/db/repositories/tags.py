@@ -87,6 +87,8 @@ def create_document_type(db: Session, *, name: str) -> TagCatalog:
     normalized = normalize_tag(name)
     if not normalized or ":" in normalized or len(normalized) > 64:
         raise ValueError("Type name must be 1-64 characters and cannot contain ':'")
+    if normalized == "invoice":
+        raise ValueError("Use incoming_invoice or outgoing_invoice instead of invoice")
     existing = db.query(TagCatalog).filter(TagCatalog.name == normalized).one_or_none()
     if existing:
         if existing.kind == "document_type":

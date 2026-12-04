@@ -36,6 +36,7 @@ class TrainingFeedbackEvent(Base):
 
     source = Column(sa.String(32), nullable=False, default="dms_ui")
     event_type = Column(sa.String(64), nullable=False)
+    submission_id = Column(UUID(as_uuid=True), nullable=True, index=True)
 
     predicted_tags = Column(sa.JSON, nullable=True)
     final_tags = Column(sa.JSON, nullable=True)

@@ -50,6 +50,8 @@ class OCRCorrectionQueue(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    submission_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    undo_snapshot = Column(JSONB, nullable=True)
 
     document_version = relationship(
         "DocumentVersion",
@@ -108,6 +110,7 @@ class ExtractionFieldCorrection(Base):
     field_name = Column(sa.String(64), nullable=False)
     value_raw = Column(Text, nullable=True)
     value_corrected = Column(Text, nullable=True)
+    submission_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     created_at = Column(sa.DateTime, nullable=False, default=datetime.utcnow)
 
     document_version = relationship(

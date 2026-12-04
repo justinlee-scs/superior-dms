@@ -32,7 +32,9 @@ def pdf_to_images(file_bytes: bytes) -> List[Image.Image]:
         file_bytes (type=bytes): Raw file content used for validation or processing.
     """
 
-    images = convert_from_bytes(file_bytes)
+    # Render every PDF page at 300 DPI, preventing oversized 600+ DPI page
+    # rasters from consuming excessive memory during OCR.
+    images = convert_from_bytes(file_bytes, dpi=300)
 
     # convert_from_bytes already returns List[Image.Image],
     # but this ensures correctness if wrapped elsewhere

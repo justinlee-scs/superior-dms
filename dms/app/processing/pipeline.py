@@ -1,12 +1,14 @@
 import logging
 import os
 from pathlib import Path
+from typing import Callable
 
 from sqlalchemy.orm import Session
 
 from app.db.models.document_versions import DocumentVersion
 from app.db.models.documents import DocumentType
 from app.db.models.enums import DocumentClass, ProcessingStatus
+from app.processing.cancellation import ProcessingCancelled, check_cancelled
 from app.db.models.ocr_correction import OCRCorrectionQueue, OCRWordBox, CorrectionStatus
 from app.db.repositories.documents import list_existing_tags, list_rejected_tags
 from app.db.repositories.tags import create_tag_pool_entry
@@ -20,6 +22,7 @@ from app.services.extraction.field_extractor import (
 )
 from app.services.extraction.handwriting import is_handwritten
 from app.services.extraction.icr import run_icr_model
+from app.services.extraction.learned_corrections import apply_learned_corrections
 from app.services.extraction.tags import derive_tags, normalize_tag
 from app.services.extraction.ocr_sync import extract_text_with_metadata
 
@@ -129,6 +132,7 @@ def process_document_version(
     file_bytes: bytes,
     *,
     commit: bool = True,
+    cancel_check: Callable[[], None] | None = None,
 ) -> None:
     """Process a document version through OCR, extraction, and tagging."""
     version = (
@@ -139,6 +143,7 @@ def process_document_version(
         return
 
     try:
+        check_cancelled(cancel_check)
         logger.info(
             "Pipeline start version_id=%s filename=%s",
             version.id,
@@ -152,6 +157,7 @@ def process_document_version(
             file_bytes=file_bytes,
             filename=version.document.filename,
         )
+        check_cancelled(cancel_check)
         logger.info(
             "Pipeline stage=ocr_done version_id=%s latency_ms=%s page_count=%s",
             version.id,
@@ -177,7 +183,9 @@ def process_document_version(
             doctr_result = run_doctr_extraction(
                 file_bytes=file_bytes,
                 filename=version.document.filename,
+                cancel_check=cancel_check,
             )
+            check_cancelled(cancel_check)
             doctr_status = "used" if doctr_result else "empty_result"
             logger.info(
                 "Pipeline stage=doctr_done version_id=%s status=%s",
@@ -215,7 +223,11 @@ def process_document_version(
         )
 
         logger.info("Pipeline stage=classification_start version_id=%s", version.id)
-        classification = classify_document(text)
+        classification = classify_document(
+            text,
+            extracted_fields=version.extraction if doctr_result else None,
+        )
+        check_cancelled(cancel_check)
         logger.info(
             "Pipeline stage=classification_done version_id=%s classification=%s",
             version.id,
@@ -244,6 +256,26 @@ def process_document_version(
             field_values = normalize_extracted_fields(
                 extract_fields(file_bytes, version.document.filename)
             )
+        if field_values:
+            field_values = apply_learned_corrections(db, field_values)
+        # Direction from the company's extracted vendor/bill-to party fields
+        # overrides a contradictory KIE document_type value.
+        if _is_invoice_classification_result(classification):
+            field_values["document_type"] = (
+                classification.value
+            )
+            version.extraction = dict(version.extraction or {})
+            version.extraction["document_type"] = field_values["document_type"]
+            if isinstance(version.extraction_raw, dict):
+                version.extraction_raw = dict(version.extraction_raw)
+                version.extraction_raw["document_type"] = field_values["document_type"]
+        elif str(field_values.get("document_type") or "").strip().lower() == "invoice":
+            field_values["document_type"] = None
+            version.extraction = dict(version.extraction or {})
+            version.extraction["document_type"] = None
+            if isinstance(version.extraction_raw, dict):
+                version.extraction_raw = dict(version.extraction_raw)
+                version.extraction_raw["document_type"] = None
         logger.info(
             "Pipeline stage=field_extraction_done version_id=%s has_fields=%s",
             version.id,
@@ -374,6 +406,7 @@ def process_document_version(
         logger.info("Pipeline stage=tag_pool_done version_id=%s", version.id)
 
         logger.info("Pipeline stage=assign_start version_id=%s", version.id)
+        check_cancelled(cancel_check)
         version.extracted_text = text
         version.ocr_meta = {
             **(version.ocr_meta or {}),
@@ -423,13 +456,14 @@ def process_document_version(
                 status=CorrectionStatus.pending,
             ))
 
-            # Word-level evidence is retained for low-confidence OCR only;
-            # high-confidence documents still get a correction queue row.
-            word_boxes = (
-                getattr(doctr_result, "word_boxes", None) or []
-                if (version.ocr_meta or {}).get("low_confidence")
-                else []
-            )
+        # Field-level confidence needs OCR word evidence for both clean and
+        # low-quality scans. Replace evidence on reprocessing without
+        # resetting the existing correction queue status.
+        word_boxes = getattr(doctr_result, "word_boxes", None) or []
+        if doctr_result is not None:
+            db.query(OCRWordBox).filter(
+                OCRWordBox.document_version_id == version.id
+            ).delete(synchronize_session=False)
             for wb in word_boxes:
                 db.add(OCRWordBox(
                     document_version_id=version.id,
@@ -438,12 +472,12 @@ def process_document_version(
                     text_raw=wb["text"],
                     confidence=wb["confidence"],
                 ))
-            logger.info(
-                "Pipeline stage=correction_queue_created version_id=%s low_confidence=%s word_count=%s",
-                version.id,
-                (version.ocr_meta or {}).get("low_confidence"),
-                len(word_boxes),
-            )
+        logger.info(
+            "Pipeline stage=correction_word_boxes_saved version_id=%s low_confidence=%s word_count=%s",
+            version.id,
+            (version.ocr_meta or {}).get("low_confidence"),
+            len(word_boxes),
+        )
 
         version.processing_status = ProcessingStatus.uploaded
         logger.info(
@@ -469,6 +503,10 @@ def process_document_version(
             next((t for t in tags if t.startswith("vendor:")), ""),
         )
 
+    except ProcessingCancelled:
+        db.rollback()
+        logger.info("Pipeline cancelled version_id=%s", version.id)
+        raise
     except Exception as exc:
         version.processing_status = ProcessingStatus.failed
         # Flag WHY it failed, not just that it did. workflow_notes is

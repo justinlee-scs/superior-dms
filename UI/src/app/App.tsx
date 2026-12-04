@@ -67,13 +67,19 @@ import { toast } from "sonner";
 import {
   addDocumentVersionTags,
   bulkDownloadDocuments,
+  cancelDocumentProcessing,
   createTagPool,
+  createDocumentType,
   deleteTagPool,
+  deleteDocumentType,
   deleteDocument,
+  getDocument,
   listDocuments,
   listUpcomingDuePayments,
+  updatePaymentStatus,
   reprocessDocument,
   listTagPool,
+  listTagCatalog,
   moveDocumentProject,
   removeDocumentVersionTags,
   replaceDocumentVersionTags,
@@ -82,12 +88,13 @@ import {
   updateDocumentWorkflow,
   updateDocumentWorkspace,
   uploadDocument,
+  type TagCatalogItem,
 } from "@/lib/dms";
 import { API_BASE_URL, apiFetch } from "@/lib/api";
 import { getMyAccess } from "@/lib/rbac";
 import { formatBytes } from "@/lib/format";
 import { normalizeWorkflowStatus } from "@/lib/dms";
-import { tagsForDisplay } from "@/lib/tag-display";
+import { formatDisplayTerm, tagsForDisplay } from "@/lib/tag-display";
 import { openLoadingPreviewWindow } from "@/lib/preview";
 import { getCurrentUserProfile, updateCurrentUserProfile } from "@/lib/profile";
 import { isOfficeFilename, isPdfFilename } from "@/lib/file-types";
@@ -158,6 +165,8 @@ function mapApiDocument(doc: any): Document {
     pageCount: doc.page_count ?? null,
     inWorkspace: Boolean(doc.in_workspace),
     workflowNotes: doc.workflow_notes ?? null,
+    confidence: typeof doc.confidence === "number" ? doc.confidence : null,
+    correctedAt: doc.corrected_at ?? null,
   };
 }
 
@@ -171,11 +180,14 @@ function AppInner() {
   const [filters, setFilters] = useState<FilterState>({
     searchText: "",
     selectedTags: [],
+    selectedDocumentTypes: [],
     author: "",
     dateRange: "",
     startDate: undefined,
     endDate: undefined,
     tagMatchMode: "any",
+    showUnreliableData: false,
+    recentlyCorrectedOnly: false,
   });
 
   const [selectedDocument, setSelectedDocument] = useState<Document | null>(
@@ -198,10 +210,12 @@ function AppInner() {
     "documents",
   );
   const [tagPool, setTagPool] = useState<string[]>([]);
+  const [documentTypeCatalog, setDocumentTypeCatalog] = useState<TagCatalogItem[]>([]);
   const [editingTagsDoc, setEditingTagsDoc] = useState<Document | null>(null);
   const [pdfAnnotationDoc, setPdfAnnotationDoc] = useState<Document | null>(null);
   const [duePayments, setDuePayments] = useState<DuePayment[]>([]);
   const [duePaymentsLoading, setDuePaymentsLoading] = useState(false);
+  const [markingPaidId, setMarkingPaidId] = useState<string | null>(null);
   const [accessPermissions, setAccessPermissions] = useState<Set<string>>(
     new Set(),
   );
@@ -287,6 +301,11 @@ function AppInner() {
     setTagPool(tagsForDisplay(data.tags ?? []));
   };
 
+  const refreshDocumentTypes = async () => {
+    const catalog = await listTagCatalog();
+    setDocumentTypeCatalog(catalog.filter((tag) => tag.kind === "document_type"));
+  };
+
   const refreshDuePayments = async () => {
     if (!accessPermissions.has("document.due_payments")) {
       setDuePayments([]);
@@ -306,6 +325,20 @@ function AppInner() {
       );
     } finally {
       setDuePaymentsLoading(false);
+    }
+  };
+
+  const handleMarkPaymentPaid = async (item: DuePayment) => {
+    if (markingPaidId) return;
+    setMarkingPaidId(item.documentId);
+    try {
+      await updatePaymentStatus(item.documentId, true);
+      await refreshDuePayments();
+      toast.success(`${item.filename} marked as paid`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not mark payment as paid");
+    } finally {
+      setMarkingPaidId(null);
     }
   };
 
@@ -347,6 +380,7 @@ function AppInner() {
   useEffect(() => {
     refreshDocuments().catch(() => toast.error("Failed to load documents"));
     refreshTagPool().catch(() => toast.error("Failed to load tags"));
+    refreshDocumentTypes().catch(() => toast.error("Failed to load document types"));
     refreshDuePayments().catch(() =>
       toast.error("Failed to load due payments"),
     );
@@ -491,6 +525,11 @@ function AppInner() {
     return Array.from(new Set(documents.map((d) => d.author)));
   }, [documents]);
 
+  const availableDocumentTypes = useMemo(
+    () => documentTypeCatalog.map((tag) => tag.name),
+    [documentTypeCatalog],
+  );
+
   const filteredDocuments = useMemo(() => {
     return documents.filter((doc) => {
       if (filters.searchText) {
@@ -516,7 +555,15 @@ function AppInner() {
         if (!match) return false;
       }
 
+      if (filters.selectedDocumentTypes.length && !filters.selectedDocumentTypes.includes(doc.documentType ?? "")) return false;
+
       if (filters.author && doc.author !== filters.author) return false;
+
+      if (filters.showUnreliableData && !(doc.confidence == null || doc.confidence < 0.7)) return false;
+      if (filters.recentlyCorrectedOnly) {
+        const correctedAt = doc.correctedAt ? new Date(doc.correctedAt).getTime() : NaN;
+        if (!Number.isFinite(correctedAt) || correctedAt < Date.now() - 30 * 24 * 60 * 60 * 1000) return false;
+      }
 
       if (filters.dateRange) {
         const docDate = doc.date ? new Date(`${doc.date}T00:00:00`) : null;
@@ -693,6 +740,7 @@ function AppInner() {
         setDeletedQueue((prev) =>
           prev.filter((item) => item.doc.id !== doc.id),
         );
+        await refreshCorrectionQueueCount().catch(() => undefined);
       } catch {
         pendingDeleteIdsRef.current.delete(doc.id);
         toast.error(`Failed to delete ${doc.name}`);
@@ -706,7 +754,9 @@ function AppInner() {
     // Show toast with Undo button
     const toastId = toast(
       <div className="flex min-w-0 items-center gap-4">
-        <span className="min-w-0 break-words">{doc.name} deleted</span>
+        <span className="min-w-0 break-words">
+          {doc.name} deleted. Removal may take a few seconds to complete.
+        </span>
         <button
           className="shrink-0 whitespace-nowrap underline text-blue-600"
           onClick={() => {
@@ -844,6 +894,18 @@ function AppInner() {
     }
   };
 
+  const handleCancelProcessing = async (doc: Document) => {
+    try {
+      await cancelDocumentProcessing(doc.id);
+      toast.success(`Processing cancelled for ${doc.name}`);
+      await refreshDocuments();
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : `Failed to cancel ${doc.name}`,
+      );
+    }
+  };
+
   const handleBulkDownload = async () => {
     const selectedDocs = Array.from(selection.selected.values());
     if (!selectedDocs.length) return;
@@ -871,23 +933,64 @@ function AppInner() {
     const selectedDocs = Array.from(selection.selected.values());
     if (!selectedDocs.length) return;
 
-    const results = await Promise.allSettled(
-      selectedDocs.map((doc) => reprocessDocument(doc.id)),
+    const batchSize = 10;
+    const batches = Array.from(
+      { length: Math.ceil(selectedDocs.length / batchSize) },
+      (_, index) => selectedDocs.slice(index * batchSize, (index + 1) * batchSize),
     );
-    const successCount = results.filter((result) => result.status === "fulfilled").length;
-    const failureCount = results.length - successCount;
+    let completedCount = 0;
+    let failedCount = 0;
+    const toastId = "bulk-reprocess";
 
-    if (successCount > 0 && failureCount === 0) {
-      toast.success(`Reprocessing started for ${successCount} document(s)`);
-    } else if (successCount > 0) {
-      toast.error(
-        `Reprocessing started for ${successCount} document(s), failed for ${failureCount}`,
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex];
+      toast.loading(
+        `Reprocessing batch ${batchIndex + 1} of ${batches.length} (${batch.length} documents)`,
+        { id: toastId },
       );
-    } else {
-      toast.error("Failed to start reprocessing for selected documents");
+      const submissions = await Promise.allSettled(
+        batch.map((doc) => reprocessDocument(doc.id)),
+      );
+      const pendingIds = new Set<string>();
+      submissions.forEach((result, index) => {
+        if (result.status === "fulfilled") pendingIds.add(batch[index].id);
+        else failedCount += 1;
+      });
+
+      while (pendingIds.size > 0) {
+        const statuses = await Promise.all(
+          Array.from(pendingIds, async (documentId) => {
+            try {
+              const document = await getDocument(documentId) as { status?: string | null };
+              return { documentId, status: document.status?.toLowerCase() ?? null };
+            } catch {
+              return { documentId, status: null };
+            }
+          }),
+        );
+        for (const { documentId, status } of statuses) {
+          if (status && status !== "processing") {
+            pendingIds.delete(documentId);
+            if (status === "failed") failedCount += 1;
+            else completedCount += 1;
+          }
+        }
+        if (pendingIds.size > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        }
+      }
+      await refreshDocuments();
     }
 
-    await refreshDocuments();
+    if (failedCount === 0) {
+      toast.success(`Reprocessing completed for ${completedCount} document(s)`, { id: toastId });
+    } else {
+      toast.error(
+        `Reprocessing completed for ${completedCount} document(s); ${failedCount} failed`,
+        { id: toastId },
+      );
+    }
+
     await refreshTagPool();
   };
 
@@ -936,7 +1039,7 @@ function AppInner() {
   };
 
   const handleBulkSetWorkflow = async (
-    status: "failed" | "uploaded" | "needs review",
+    status: "failed" | "uploaded" | "needs review" | "reviewed",
   ) => {
     const selectedDocs = Array.from(selection.selected.values());
     const results = await Promise.allSettled(
@@ -990,7 +1093,7 @@ function AppInner() {
 
   const handleSaveWorkflow = async (
     documentId: string,
-    workflow: "failed" | "uploaded" | "needs review",
+    workflow: "failed" | "uploaded" | "needs review" | "reviewed",
     notes: string,
   ) => {
     const response = await updateDocumentWorkflow(documentId, {
@@ -1096,6 +1199,33 @@ function AppInner() {
     toast.success(`Tag created: ${result.tag}`);
   };
 
+  const handleCreateDocumentType = async (rawType: string) => {
+    try {
+      const created = await createDocumentType(rawType);
+      setDocumentTypeCatalog((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name)));
+      toast.success(`Document type created: ${formatDisplayTerm(created.name)}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not create document type");
+      throw error;
+    }
+  };
+
+  const handleDeleteDocumentType = async (typeName: string) => {
+    const type = documentTypeCatalog.find((item) => item.name === typeName);
+    if (!type) return;
+    try {
+      await deleteDocumentType(type.id);
+      setDocumentTypeCatalog((current) => current.filter((item) => item.id !== type.id));
+      setFilters((current) => ({
+        ...current,
+        selectedDocumentTypes: current.selectedDocumentTypes.filter((item) => item !== type.name),
+      }));
+      toast.success(`Document type deleted: ${formatDisplayTerm(type.name)}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete document type");
+    }
+  };
+
   const handleDeletePoolTag = async (tag: string) => {
     if (!accessPermissions.has("tags.delete") && !accessPermissions.has("tags.edit")) {
       toast.error("You do not have permission to delete tags from pool");
@@ -1172,9 +1302,14 @@ function AppInner() {
                 filters={filters}
                 onFiltersChange={setFilters}
                 availableTags={availableTags}
+                availableDocumentTypes={availableDocumentTypes}
                 availableAuthors={availableAuthors}
                 onCreateTag={handleCreateStandaloneTag}
                 onDeleteTagFromPool={handleDeletePoolTag}
+                onCreateDocumentType={handleCreateDocumentType}
+                onDeleteDocumentType={handleDeleteDocumentType}
+                canCreateDocumentType={accessPermissions.has("tags.document_type_create")}
+                canDeleteDocumentType={accessPermissions.has("tags.document_type_delete")}
                 canDeleteTagFromPool={
                   accessPermissions.has("tags.delete") ||
                   accessPermissions.has("tags.edit")
@@ -1211,9 +1346,14 @@ function AppInner() {
               filters={filters}
               onFiltersChange={setFilters}
               availableTags={availableTags}
+              availableDocumentTypes={availableDocumentTypes}
               availableAuthors={availableAuthors}
               onCreateTag={handleCreateStandaloneTag}
               onDeleteTagFromPool={handleDeletePoolTag}
+              onCreateDocumentType={handleCreateDocumentType}
+              onDeleteDocumentType={handleDeleteDocumentType}
+              canCreateDocumentType={accessPermissions.has("tags.document_type_create")}
+              canDeleteDocumentType={accessPermissions.has("tags.document_type_delete")}
               canDeleteTagFromPool={
                 accessPermissions.has("tags.delete") ||
                 accessPermissions.has("tags.edit")
@@ -1487,6 +1627,7 @@ function AppInner() {
                               : undefined
                           }
                           onReprocess={handleReprocess}
+                          onCancelProcessing={handleCancelProcessing}
                           onOpenVersions={(doc) => setVersionModalDoc(doc)}
                           onToggleWorkspace={handleWorkspaceToggle}
                           availableTags={availableTags}
@@ -1510,6 +1651,7 @@ function AppInner() {
                               : undefined
                           }
                           onReprocess={handleReprocess}
+                          onCancelProcessing={handleCancelProcessing}
                           onToggleWorkspace={handleWorkspaceToggle}
                           availableTags={availableTags}
                           darkMode={darkMode}
@@ -1530,6 +1672,8 @@ function AppInner() {
                                   ? handleMoveProject
                                   : undefined
                               }
+                              onReprocess={handleReprocess}
+                              onCancelProcessing={handleCancelProcessing}
                               availableTags={availableTags}
                               onRename={handleRenameDocument}
                             />
@@ -1562,6 +1706,7 @@ function AppInner() {
                             : undefined
                         }
                         onReprocess={handleReprocess}
+                        onCancelProcessing={handleCancelProcessing}
                         onOpenVersions={(doc) => setVersionModalDoc(doc)}
                         onToggleWorkspace={handleWorkspaceToggle}
                         availableTags={availableTags}
@@ -1616,6 +1761,8 @@ function AppInner() {
                     loading={duePaymentsLoading}
                     darkMode={darkMode}
                     onPreview={(item) => handlePreviewById(item.documentId)}
+                    onMarkPaid={handleMarkPaymentPaid}
+                    markingPaidId={markingPaidId}
                     daysAhead={duePaymentsWindowDays}
                     onDaysAheadChange={setDuePaymentsWindowDays}
                     hasAccess={accessPermissions.has("document.due_payments")}
@@ -1652,8 +1799,6 @@ function AppInner() {
           }}
           onSave={handleSaveDocumentTags}
           canAssignDocumentType={accessPermissions.has("document.update")}
-          canCreateDocumentType={accessPermissions.has("tags.document_type_create")}
-          canDeleteDocumentType={accessPermissions.has("tags.document_type_delete")}
           darkMode={darkMode}
         />
 

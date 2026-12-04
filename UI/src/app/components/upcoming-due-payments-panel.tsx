@@ -1,4 +1,5 @@
-import { CalendarClock } from "lucide-react";
+import { CalendarClock, Check } from "lucide-react";
+import { Button } from "@/app/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -19,6 +20,8 @@ interface UpcomingDuePaymentsPanelProps {
   loading?: boolean;
   darkMode?: boolean;
   onPreview?: (item: DuePayment) => void;
+  onMarkPaid?: (item: DuePayment) => void;
+  markingPaidId?: string | null;
   daysAhead: number;
   onDaysAheadChange: (days: number) => void;
   hasAccess: boolean;
@@ -53,6 +56,8 @@ export function UpcomingDuePaymentsPanel({
   loading,
   darkMode,
   onPreview,
+  onMarkPaid,
+  markingPaidId,
   daysAhead,
   onDaysAheadChange,
   hasAccess,
@@ -139,15 +144,13 @@ export function UpcomingDuePaymentsPanel({
           items.map((item) => {
             const clickable = Boolean(onPreview);
             return (
-              <button
+              <div
                 key={`${item.documentId}-${item.versionId}`}
-                type="button"
-                onClick={() => onPreview?.(item)}
-                className={`w-full rounded-lg border px-3 py-3 text-left transition ${
+                className={`w-full rounded-lg border px-3 py-3 transition ${
                   darkMode ? "border-gray-700 bg-gray-900/40 hover:border-blue-500/60 hover:bg-gray-900/70" : "border-gray-200 bg-gray-50 hover:border-blue-200 hover:bg-white"
-                } ${clickable ? "cursor-pointer" : "cursor-default"}`}
-                disabled={!clickable}
+                }`}
               >
+                <button type="button" onClick={() => onPreview?.(item)} disabled={!clickable} className={`w-full text-left ${clickable ? "cursor-pointer" : "cursor-default"}`}>
                 <div className={`text-sm font-medium ${
                   darkMode ? "text-gray-100" : "text-gray-800"
                 }`}>
@@ -163,7 +166,11 @@ export function UpcomingDuePaymentsPanel({
                     {formatDate(item.dueDate)}
                   </span>
                 </div>
-              </button>
+                </button>
+                {onMarkPaid && <Button type="button" size="sm" variant="outline" className="mt-2 h-8" disabled={markingPaidId === item.documentId} onClick={() => onMarkPaid(item)}>
+                  <Check className="mr-1.5 h-4 w-4" />{markingPaidId === item.documentId ? "Marking paid…" : "Mark as paid"}
+                </Button>}
+              </div>
             );
           })}
       </div>

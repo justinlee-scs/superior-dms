@@ -11,19 +11,17 @@ LLM just reads the full OCR text and outputs JSON. So "how confident are
 we in the invoice_number field specifically" isn't something either
 model tracks on its own; it has to be reconstructed here.
 
-Approach: normalize the field's value and each word's text, find words
-whose text appears as a substring match (case-insensitive, whitespace-
-collapsed) within the field value, and take the MINIMUM confidence
-among matched words (matching the zero-tolerance philosophy - one bad
-word in a multi-word field value should surface as low confidence for
-that field, not get averaged away).
+Approach: tokenize the field's value and each word's text, find OCR
+words with tokens that occur in the field value, and take the MINIMUM
+confidence among matched words (one weak word should surface as low
+confidence for that field, not get averaged away).
 
 Limitations, stated plainly:
   - Multi-word field values (e.g. a vendor address) match against
     multiple word boxes; single-token values (a date, an invoice
     number written as one token) match at most one.
-  - If no word box matches at all (the LLM's value doesn't appear
-    verbatim in the OCR text - e.g. it reformatted a date), the field
+  - If no word box matches at all (the LLM's value differs from OCR,
+    e.g. it reformatted a date), the field
     gets no computed confidence and the UI should treat it as
     "unknown" rather than assuming either high or low confidence.
   - This is a heuristic, not a model output. It's good enough to drive
@@ -37,8 +35,19 @@ import re
 from typing import Any
 
 
-def _normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip().lower())
+def _tokens(value: Any) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, dict):
+        return set().union(*(_tokens(item) for item in value.values())) if value else set()
+    if isinstance(value, (list, tuple, set)):
+        return set().union(*(_tokens(item) for item in value)) if value else set()
+    text = str(value).lower()
+    tokens = set(re.findall(r"[a-z0-9]+", text))
+    compact = re.sub(r"[^a-z0-9]", "", text)
+    if compact:
+        tokens.add(compact)
+    return tokens
 
 
 def compute_field_confidences(
@@ -51,7 +60,7 @@ def compute_field_confidences(
     (matches the OCRWordBox model's text_raw/confidence columns).
     """
     normalized_words = [
-        (_normalize(str(wb.get("text_raw") or wb.get("text") or "")), wb["confidence"])
+        (_tokens(wb.get("text_raw") or wb.get("text") or ""), wb["confidence"])
         for wb in word_boxes
         if (wb.get("text_raw") or wb.get("text"))
     ]
@@ -62,14 +71,14 @@ def compute_field_confidences(
             result[field_name] = None
             continue
 
-        value_norm = _normalize(str(raw_value))
-        if not value_norm:
+        value_tokens = _tokens(raw_value)
+        if not value_tokens:
             result[field_name] = None
             continue
 
         matched_confidences = [
             conf for word_norm, conf in normalized_words
-            if word_norm and (word_norm in value_norm or value_norm in word_norm)
+            if value_tokens.intersection(word_norm)
         ]
 
         result[field_name] = min(matched_confidences) if matched_confidences else None

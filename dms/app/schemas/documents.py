@@ -29,6 +29,7 @@ class DocumentResponse(BaseModel):
     document_type: str | None = None
     document_type_tag_id: UUID | None = None
     confidence: float | None = None
+    corrected_at: datetime | None = None
     created_at: datetime
     current_version_id: UUID | None = None
     version_count: int = 1
@@ -47,7 +48,6 @@ class DocumentTypeEnum(str, Enum):
 
     Parameters:
         statement: Statement value used by this model/schema.
-        invoice: Invoice value used by this model/schema.
         outgoing_invoice: Outgoing invoice value used by this model/schema.
         incoming_invoice: Incoming invoice value used by this model/schema.
         contract: Contract value used by this model/schema.
@@ -57,7 +57,6 @@ class DocumentTypeEnum(str, Enum):
         other: Other value used by this model/schema.
     """
     statement = "statement"
-    invoice = "invoice"
     outgoing_invoice = "outgoing_invoice"
     incoming_invoice = "incoming_invoice"
     contract = "contract"
@@ -117,6 +116,14 @@ class DuePaymentItem(BaseModel):
     version_id: UUID
     filename: str
     due_date: date
+
+
+class DueDateUpdateRequest(BaseModel):
+    due_date: date | None = None
+
+
+class PaymentStatusUpdateRequest(BaseModel):
+    paid: bool
 
 
 class WorkflowUpdateRequest(BaseModel):
