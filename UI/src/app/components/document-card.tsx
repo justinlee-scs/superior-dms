@@ -192,6 +192,20 @@ export function DocumentCard({
           </Badge>
         </div>
 
+        {onCancelProcessing && normalizeWorkflowStatus(document.workflow).toLowerCase() === "processing" && (
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            className="h-8 shrink-0 px-2"
+            aria-label={`Cancel processing for ${document.name}`}
+            onClick={() => onCancelProcessing(document)}
+          >
+            <XCircle className="h-4 w-4" />
+            Cancel
+          </Button>
+        )}
+
         {/* Actions Dropdown */}
         <div className="flex-shrink-0">
           <DropdownMenu>
@@ -217,11 +231,6 @@ export function DocumentCard({
               )}
               {onRename && (
                 <DropdownMenuItem onClick={() => setRenameOpen(true)}>Rename</DropdownMenuItem>
-              )}
-              {onCancelProcessing && normalizeWorkflowStatus(document.workflow).toLowerCase() === "processing" && (
-                <DropdownMenuItem className="text-red-600" onClick={() => onCancelProcessing(document)}>
-                  Cancel Processing
-                </DropdownMenuItem>
               )}
               {onReprocess && <DropdownMenuItem onClick={() => onReprocess(document)}>Reprocess</DropdownMenuItem>}
             </DropdownMenuContent>
