@@ -200,14 +200,17 @@ export function SearchFilters({
         </p>
       </div>
 
-      <div className="space-y-2 rounded-lg border p-3" role="group" aria-label="Data quality filters">
-        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.showUnreliableData)} onClick={() => updateFilter("showUnreliableData", !filters.showUnreliableData)} className="h-auto w-full justify-start px-2 text-left">
-          <span aria-hidden="true" className={`mr-2 inline-flex h-4 w-7 items-center rounded-full p-0.5 ${filters.showUnreliableData ? "bg-amber-500" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.showUnreliableData ? "translate-x-3" : ""}`} /></span>
-          Only show unreliable data <span className="ml-1 text-xs text-muted-foreground">(confidence below 70% or unknown)</span>
+      <div className="min-w-0 space-y-2 rounded-lg border p-3" role="group" aria-label="Data quality filters">
+        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.showUnreliableData)} onClick={() => updateFilter("showUnreliableData", !filters.showUnreliableData)} className="h-auto min-w-0 w-full items-start justify-start whitespace-normal px-2 py-2 text-left">
+          <span aria-hidden="true" className={`mt-0.5 inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 ${filters.showUnreliableData ? "bg-amber-500" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.showUnreliableData ? "translate-x-3" : ""}`} /></span>
+          <span className="min-w-0 flex-1 whitespace-normal break-words leading-5">
+            <span className="block">Only show unreviewed files</span>
+            <span className="mt-0.5 block text-xs font-normal leading-4 text-muted-foreground">Confidence below 70% or unavailable</span>
+          </span>
         </Button>
-        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.recentlyCorrectedOnly)} onClick={() => updateFilter("recentlyCorrectedOnly", !filters.recentlyCorrectedOnly)} className="h-auto w-full justify-start px-2 text-left">
-          <span aria-hidden="true" className={`mr-2 inline-flex h-4 w-7 items-center rounded-full p-0.5 ${filters.recentlyCorrectedOnly ? "bg-blue-600" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.recentlyCorrectedOnly ? "translate-x-3" : ""}`} /></span>
-          Corrected in the last 30 days
+        <Button type="button" variant="ghost" aria-pressed={Boolean(filters.recentlyCorrectedOnly)} onClick={() => updateFilter("recentlyCorrectedOnly", !filters.recentlyCorrectedOnly)} className="h-auto min-w-0 w-full items-start justify-start whitespace-normal px-2 py-2 text-left">
+          <span aria-hidden="true" className={`mt-0.5 inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 ${filters.recentlyCorrectedOnly ? "bg-blue-600" : "bg-gray-300"}`}><span className={`h-3 w-3 rounded-full bg-white transition-transform ${filters.recentlyCorrectedOnly ? "translate-x-3" : ""}`} /></span>
+          <span className="min-w-0 flex-1 whitespace-normal break-words leading-5">Corrected in the last 30 days</span>
         </Button>
       </div>
 
